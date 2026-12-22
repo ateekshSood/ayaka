@@ -1,0 +1,62 @@
+# Ayaka persona LoRA on Qwen3-4B-Instruct-2507.
+# Based on Halo v1.3.0 examples/sft/qwen3/qwen3-4b-ultrachat-lora.yaml. Lines marked CHANGED differ from it.
+#
+# Data math (estimated): ~560K tokens in 1787 conversations -> ~136 packed rows of 4096 tokens.
+# 4 rows per step -> ~34 steps per epoch -> ~100 steps for 3 epochs.
+
+# --- Model ---
+model_name_or_path: Qwen/Qwen3-4B-Instruct-2507
+
+# --- Dataset ---
+dataset:
+- rlAlgoLol/ayaka-persona@train            # CHANGED: our private dataset (needs HF_TOKEN in the job)
+conversation_field: messages
+assistant_message_template: "<|im_start|>assistant\n"   # loss only on Ayaka's replies, not the user's
+test_size: 0.05                            # CHANGED: ~89 convos held back from train for eval loss
+
+# --- LoRA ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_target_modules:
+- q_proj
+- k_proj
+- v_proj
+- o_proj
+- gate_proj
+- up_proj
+- down_proj
+
+# --- Training ---
+per_device_train_batch_size: 4
+per_device_eval_batch_size: 4
+num_train_epochs: 3.0                      # CHANGED: small dataset, so several passes
+gradient_accumulation_steps: 1             # CHANGED: was 4; keeps ~34 steps/epoch instead of ~9
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 10                           # CHANGED: was 32, longer than our whole run would be
+
+# --- Sequence Length & Packing ---
+max_length: 4096                           # longest conversation is ~3.2K tokens, so none get dropped
+packing: true
+
+# --- Output ---
+output_dir: /outputs/ayaka-v1              # CHANGED: inside the bucket mount, one folder per run
+eval_strategy: steps
+eval_steps: 10                             # CHANGED: was 500 (we only have ~100 steps)
+save_strategy: epoch                       # CHANGED: one checkpoint per epoch, so we can compare them
+save_total_limit: 3
+save_only_model: true
+push_to_hub: true                          # CHANGED: final adapter goes to the Hub (for Modal later)
+hub_model_id: rlAlgoLol/ayaka-qwen3-4b-lora
+hub_private_repo: true
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none                            # CHANGED: no W&B
+
+# --- Data ---
+dataloader_num_workers: 4
