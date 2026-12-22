@@ -23,7 +23,7 @@ import { mapHoldThenMove, readDevMotion, SMOOTH_PROGRESS_RATE } from "@/lib/moti
 import type { SkyStateSnapshot } from "@/lib/skyLightsGlsl";
 import type { AvatarState, ExpressionTrigger } from "@/lib/types";
 import { AvatarFallbackFigure } from "./AvatarFallbackFigure";
-import { HeroType3D } from "./HeroType3D";
+import { HeroType3D, type HeroWarmupState } from "./HeroType3D";
 import { SceneErrorBoundary } from "./SceneErrorBoundary";
 import { SkyBackdrop } from "./SkyBackdrop";
 import { VrmAvatar } from "./VrmAvatar";
@@ -42,6 +42,7 @@ export interface AyakaSceneProps {
   mumble?: string | null;
   onHeadBounds?: (bounds: HeadScreenBounds) => void;
   onTapFallbackFace?: () => void;
+  onFallbackChange?: (active: boolean) => void;
   /** Optional override URL used during avatar comparison testing. */
   avatarUrl?: string;
 }
@@ -172,7 +173,7 @@ interface StoryCameraRigProps {
 
 /**
  * Single continuous 3-beat hold-then-move camera rig:
- *  - Smooths target scroll progress via: current += (target - current) * min(1, dt * 4)
+ *  - Smooths target scroll progress via: current += (target - current) * min(1, dt * 10)
  *  - Each beat rests for the first 55% of its scroll range, then travels to the next
  *    in the last 45% with a smoothstep.
  *  - Also advances eased pointer depth and click-nudge decay in one place.
@@ -257,7 +258,7 @@ function StoryCameraRig({
       return;
     }
 
-    // Smooth scroll progress glide: current += (target - current) * min(1, dt * 4)
+    // Smooth scroll progress glide: current += (target - current) * min(1, dt * 10)
     const devOverrideActive =
       process.env.NODE_ENV === "development" &&
       typeof readDevMotion()?.scrollProgress === "number";
@@ -463,19 +464,129 @@ function MidnightLighting({
 }
 
 /**
- * Adaptive pixel-ratio controller with hysteresis and cooldown so DPR never oscillates.
+ * Pre-renders every real render state (sharp Beat 1 letters, blurred/faded Beat 2 letters
+ * at close-up distance, and Beat 3 waist-up with letters hidden) while the container is
+ * still hidden at opacity 0, eliminating first-scroll shader/texture stalls on real GPUs.
+ */
+function SceneWarmup({
+  isDesktop,
+  metrics,
+  readyToWarm,
+  warmupRef,
+  onDone,
+}: {
+  isDesktop: boolean;
+  metrics: AvatarMetrics;
+  readyToWarm: boolean;
+  warmupRef: MutableRefObject<HeroWarmupState | null>;
+  onDone: () => void;
+}) {
+  const { gl, scene, camera, size } = useThree();
+  const startedRef = useRef(false);
+  const onDoneRef = useRef(onDone);
+  useEffect(() => {
+    onDoneRef.current = onDone;
+  }, [onDone]);
+
+  useEffect(() => {
+    if (!readyToWarm || startedRef.current) return;
+    startedRef.current = true;
+    let cancelled = false;
+
+    const aspect = size.width / Math.max(1, size.height);
+    const poses = computeCameraPoses(metrics, isDesktop, aspect);
+
+    const runWarmup = async () => {
+      const savedPos = camera.position.clone();
+      const savedQuat = camera.quaternion.clone();
+      const letters = scene.getObjectByName("ayaka-glass-letters");
+
+      const setLettersState = (visible: boolean, opacity: number, blur: number) => {
+        warmupRef.current = { active: true, visible, opacity, blur };
+        if (!letters) return;
+        letters.visible = visible;
+        letters.traverse((obj) => {
+          const mat = (obj as { material?: { uniforms?: Record<string, { value: number }> } }).material;
+          if (!mat?.uniforms) return;
+          if (mat.uniforms.uOpacity) mat.uniforms.uOpacity.value = opacity;
+          if (mat.uniforms.uBlur) mat.uniforms.uBlur.value = blur;
+        });
+      };
+
+      const renderPose = (pos: Vector3, tgt: Vector3) => {
+        camera.position.copy(pos);
+        camera.lookAt(tgt);
+        camera.updateMatrixWorld();
+        gl.render(scene, camera);
+      };
+
+      try {
+        // Ensure all scene objects (including transparent materials & outlines) compile/upload
+        if (typeof gl.compileAsync === "function") {
+          await gl.compileAsync(scene, camera);
+        } else {
+          gl.compile(scene, camera);
+        }
+        if (cancelled) return;
+
+        // Pass 1: Beat 1 — sharp glass letters + avatar + sky
+        setLettersState(true, 0.86, 0);
+        renderPose(poses.b1Pos, poses.b1Tgt);
+        await new Promise<void>((r) => window.requestAnimationFrame(() => r()));
+        if (cancelled) return;
+
+        // Pass 2: Beat 2 — blurred/faded glass letters (exercises 5-tap blur branch) + close-up
+        setLettersState(true, 0.35, 0.85);
+        renderPose(poses.b2Pos, poses.b2Tgt);
+        await new Promise<void>((r) => window.requestAnimationFrame(() => r()));
+        if (cancelled) return;
+
+        // Pass 3: Beat 3 — letters hidden, waist-up left framing
+        setLettersState(false, 0, 0);
+        renderPose(poses.b3Pos, poses.b3Tgt);
+      } catch {
+        // Ignore software/headless quirks and continue to fade-in
+      } finally {
+        warmupRef.current = null;
+        camera.position.copy(savedPos);
+        camera.quaternion.copy(savedQuat);
+        camera.updateMatrixWorld();
+        if (!cancelled) {
+          onDoneRef.current();
+        }
+      }
+    };
+
+    void runWarmup();
+
+    return () => {
+      cancelled = true;
+      warmupRef.current = null;
+    };
+  }, [readyToWarm, gl, scene, camera, size.width, size.height, metrics, isDesktop, warmupRef]);
+
+  return null;
+}
+
+/**
+ * Adaptive pixel-ratio controller with hysteresis, cooldown, and scroll-stillness guard.
+ * Never resizes the canvas during a scroll (buffer reallocation causes hitches).
  * Lowers DPR in 0.1 steps when frames stay slow (>14ms); never below 0.8 on desktop.
  */
 function AdaptiveDpr({
   isDesktop,
   lowPower,
   ready,
+  scrollProgressRef,
 }: {
   isDesktop: boolean;
   lowPower: boolean;
   ready: boolean;
+  scrollProgressRef: MutableRefObject<number>;
 }) {
   const { gl } = useThree();
+  const lastScrollAtRef = useRef(0);
+  const prevScrollValRef = useRef(0);
   const stateRef = useRef({
     dpr: 1,
     maxDpr: 1,
@@ -485,6 +596,20 @@ function AdaptiveDpr({
     lastFrameAt: 0,
     initialized: false,
   });
+
+  useEffect(() => {
+    const markScroll = () => {
+      lastScrollAtRef.current = performance.now();
+    };
+    window.addEventListener("scroll", markScroll, { passive: true });
+    window.addEventListener("wheel", markScroll, { passive: true });
+    window.addEventListener("touchmove", markScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", markScroll);
+      window.removeEventListener("wheel", markScroll);
+      window.removeEventListener("touchmove", markScroll);
+    };
+  }, []);
 
   useFrame(() => {
     if (!ready || lowPower) return;
@@ -496,6 +621,7 @@ function AdaptiveDpr({
       s.dpr = s.maxDpr;
       s.lastFrameAt = now;
       s.lastChangeAt = now;
+      prevScrollValRef.current = scrollProgressRef.current;
       s.initialized = true;
       return;
     }
@@ -503,6 +629,18 @@ function AdaptiveDpr({
     const dt = now - s.lastFrameAt;
     s.lastFrameAt = now;
     if (dt <= 0 || dt > 200) return;
+
+    // Never resize the canvas while scrolling or for 1.2s after scroll stops
+    const curScroll = scrollProgressRef.current;
+    if (Math.abs(curScroll - prevScrollValRef.current) > 0.0005) {
+      prevScrollValRef.current = curScroll;
+      lastScrollAtRef.current = now;
+    }
+    if (now - lastScrollAtRef.current < 1200) {
+      s.slowStreak = 0;
+      s.fastStreak = 0;
+      return;
+    }
 
     const minDpr = isDesktop ? 0.8 : 0.75;
     if (now - s.lastChangeAt < 2500) return;
@@ -577,6 +715,7 @@ export function AyakaScene({
   mumble,
   onHeadBounds,
   onTapFallbackFace,
+  onFallbackChange,
   avatarUrl,
 }: AyakaSceneProps) {
   const [hasWebGL] = useState<boolean>(() => detectWebGLSupport());
@@ -584,6 +723,8 @@ export function AyakaScene({
   const [avatarStatus, setAvatarStatus] = useState<"loading" | "ready" | "error">(
     "loading",
   );
+  const [lettersReady, setLettersReady] = useState(false);
+  const [warmedUp, setWarmedUp] = useState(false);
   const [metrics, setMetrics] = useState<AvatarMetrics>(DEFAULT_METRICS);
 
   const tabHidden = useSyncExternalStore(
@@ -595,6 +736,7 @@ export function AyakaScene({
   const smoothProgressRef = useRef(0);
   const pointerRef = useRef({ x: 0, y: 0 });
   const clickNudgeRef = useRef(0);
+  const warmupRef = useRef<HeroWarmupState | null>(null);
   const skyStateRef = useRef<SkyStateSnapshot>({
     edgeR: 0.023,
     edgeG: 0.031,
@@ -616,6 +758,14 @@ export function AyakaScene({
     },
     [],
   );
+
+  const handleLettersReady = useCallback(() => {
+    setLettersReady(true);
+  }, []);
+
+  const handleWarmupDone = useCallback(() => {
+    setWarmedUp(true);
+  }, []);
 
   const handleMeasured = useCallback((next: AvatarMetrics) => {
     setMetrics(next);
@@ -646,6 +796,10 @@ export function AyakaScene({
           ? "avatar-error"
           : null;
 
+  useEffect(() => {
+    onFallbackChange?.(fallbackReason !== null);
+  }, [fallbackReason, onFallbackChange]);
+
   if (fallbackReason) {
     return (
       <AvatarFallbackFigure
@@ -663,7 +817,7 @@ export function AyakaScene({
 
   const initialAspect = isDesktop ? 1440 / 900 : 390 / 844;
   const initPos = computeCameraPoses(DEFAULT_METRICS, isDesktop, initialAspect).b1Pos;
-  const sceneReady = avatarStatus === "ready";
+  const sceneReady = avatarStatus === "ready" && warmedUp;
 
   return (
     <div
@@ -746,6 +900,8 @@ export function AyakaScene({
             pointerRef={pointerRef}
             skyStateRef={skyStateRef}
             metrics={metrics}
+            warmupRef={warmupRef}
+            onReady={handleLettersReady}
           />
 
           <StoryCameraRig
@@ -780,10 +936,19 @@ export function AyakaScene({
             />
           </Suspense>
 
+          <SceneWarmup
+            isDesktop={isDesktop}
+            metrics={metrics}
+            readyToWarm={avatarStatus === "ready" && lettersReady}
+            warmupRef={warmupRef}
+            onDone={handleWarmupDone}
+          />
+
           <AdaptiveDpr
             isDesktop={isDesktop}
             lowPower={lowPower}
             ready={sceneReady}
+            scrollProgressRef={scrollProgressRef}
           />
 
           <FrameTimeProbe />
