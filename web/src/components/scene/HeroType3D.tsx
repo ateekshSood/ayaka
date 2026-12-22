@@ -29,44 +29,42 @@ interface LetterGlyphData {
 
 /**
  * Generates a crisp alpha + rounded dome height + gradient normal map for one
- * Shippori Mincho glyph using separable box blurs.
+ * Reggae One glyph using separable box blurs.
  */
 function buildGlassGlyph(char: string, fontReady: boolean): LetterGlyphData {
   const texH = 256;
-  const family = fontReady ? '"Shippori Mincho", Georgia, serif' : "Georgia, serif";
-  const fontSize = 194;
-  const pad = 28;
+  const family = fontReady ? '"Reggae One", system-ui, sans-serif' : "system-ui, sans-serif";
+  const fontSize = 172;
+  const pad = 36;
 
   const measCanvas = document.createElement("canvas");
   measCanvas.width = 64;
   measCanvas.height = 64;
   const mctx = measCanvas.getContext("2d");
   let advancePx = 120;
-  let leftPad = 14;
-  let rightPad = 14;
+  let leftPad = 18;
+  let bboxRight = 120;
   if (mctx) {
-    mctx.font = `600 ${fontSize}px ${family}`;
+    mctx.font = `400 ${fontSize}px ${family}`;
     const m = mctx.measureText(char);
-    advancePx = Math.max(40, m.width);
+    advancePx = Math.max(48, m.width);
     leftPad = Math.max(0, m.actualBoundingBoxLeft ?? 0);
-    rightPad = Math.max(0, m.actualBoundingBoxRight - m.width || 0);
+    bboxRight = m.actualBoundingBoxRight ?? advancePx;
   }
 
-  const texW = Math.max(
-    128,
-    Math.min(384, Math.ceil(advancePx + leftPad + rightPad + pad * 2)),
-  );
+  const contentW = Math.max(advancePx, leftPad + bboxRight);
+  const texW = Math.max(144, Math.min(420, Math.ceil(contentW + pad * 2)));
   const canvas = document.createElement("canvas");
   canvas.width = texW;
   canvas.height = texH;
   const ctx = canvas.getContext("2d");
   if (ctx) {
     ctx.clearRect(0, 0, texW, texH);
-    ctx.font = `600 ${fontSize}px ${family}`;
+    ctx.font = `400 ${fontSize}px ${family}`;
     ctx.fillStyle = "#ffffff";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(char, texW * 0.5, texH * 0.5 + 6);
+    ctx.fillText(char, texW * 0.5, texH * 0.5 + 8);
   }
 
   const img = ctx?.getImageData(0, 0, texW, texH);
@@ -228,7 +226,9 @@ const FRAG = /* glsl */ `
       bgRefract = mix(vec3(0.11, 0.16, 0.27), vec3(0.26, 0.36, 0.52), h * 0.45 + fresnel * 0.65);
     }
 
-    vec3 col = mix(bgRefract, vec3(0.90, 0.94, 1.0), 0.09);
+    // Light-to-blue glass tint echoing the Reggae One title preview, keeping refraction vivid
+    vec3 glassGrad = mix(vec3(0.54, 0.80, 0.98), vec3(0.96, 0.98, 1.0), smoothstep(0.18, 0.82, vUv.y));
+    vec3 col = mix(bgRefract, glassGrad, 0.28);
 
     vec3 teal = vec3(0.37, 0.84, 0.82);
     vec3 coral = vec3(1.0, 0.48, 0.42);
@@ -251,6 +251,13 @@ const FRAG = /* glsl */ `
   }
 `;
 
+export interface HeroWarmupState {
+  active: boolean;
+  blur: number;
+  opacity: number;
+  visible: boolean;
+}
+
 export interface HeroType3DProps {
   avatarState: AvatarState;
   calm: boolean;
@@ -261,12 +268,14 @@ export interface HeroType3DProps {
   pointerRef: MutableRefObject<{ x: number; y: number }>;
   skyStateRef: MutableRefObject<SkyStateSnapshot>;
   metrics: AvatarMetrics;
+  warmupRef?: MutableRefObject<HeroWarmupState | null>;
+  onReady?: () => void;
 }
 
 /**
  * Huge rounded liquid-glass "Ayaka" letters behind her.
  * - Zero FBO / zero extra render pass: evaluates city lights analytically in-shader
- * - Breaks up glyph Canvas2D generation across animation frames so loading never stalls
+ * - Waits explicitly for Reggae One (400) before rasterizing glyphs across frames
  * - Early-returns and hides completely when invisible (late Beat 2 & Beat 3)
  */
 export function HeroType3D({
@@ -279,26 +288,35 @@ export function HeroType3D({
   pointerRef,
   skyStateRef,
   metrics,
+  warmupRef,
+  onReady,
 }: HeroType3DProps) {
   const { gl } = useThree();
   const groupRef = useRef<Group | null>(null);
   const meshRefs = useRef<Array<Mesh | null>>([]);
   const matRefs = useRef<Array<ShaderMaterial | null>>([]);
   const [glyphs, setGlyphs] = useState<LetterGlyphData[] | null>(null);
+  const onReadyRef = useRef(onReady);
+  useEffect(() => {
+    onReadyRef.current = onReady;
+  }, [onReady]);
 
   const useRefraction = isDesktop && !lowPower;
 
-  // Build the 5 glyphs one per animation frame after Shippori Mincho loads
-  // so main-thread load time is broken cleanly into tiny chunks.
+  // Wait for Reggae One (400) to finish loading, then build the 5 glyphs one per frame
+  // so main-thread load time stays broken cleanly into tiny chunks.
   useEffect(() => {
     let cancelled = false;
     const built: LetterGlyphData[] = [];
 
     const start = async () => {
+      let fontReady = false;
       try {
-        await document.fonts?.load('600 194px "Shippori Mincho"');
+        await document.fonts?.load('400 172px "Reggae One"', "Ayaka");
+        await document.fonts?.ready;
+        fontReady = Boolean(document.fonts?.check('400 40px "Reggae One"', "Ayaka"));
       } catch {
-        // Fallback serif renders cleanly if font load rejects
+        fontReady = false;
       }
       if (cancelled) return;
 
@@ -308,13 +326,14 @@ export function HeroType3D({
           for (const g of built) g.texture.dispose();
           return;
         }
-        const glyph = buildGlassGlyph(LETTERS[i], true);
+        const glyph = buildGlassGlyph(LETTERS[i], fontReady);
         gl.initTexture(glyph.texture);
         built.push(glyph);
       }
 
       if (!cancelled) {
         setGlyphs(built);
+        onReadyRef.current?.();
       }
     };
 
@@ -326,8 +345,8 @@ export function HeroType3D({
     };
   }, [gl]);
 
-  const letterH = isDesktop ? 0.92 : 0.3;
-  const tracking = isDesktop ? -0.025 : -0.008;
+  const letterH = isDesktop ? 0.78 : 0.25;
+  const tracking = isDesktop ? -0.015 : -0.005;
 
   const layout = useMemo(() => {
     if (!glyphs) return [];
@@ -370,23 +389,28 @@ export function HeroType3D({
     const group = groupRef.current;
     if (!group || !glyphs) return;
 
+    const warmup = warmupRef?.current;
     const b = mapHoldThenMove(smoothProgressRef.current);
-    const drift = Math.max(0, Math.min(1, b / 0.38));
+    const drift = warmup?.active ? warmup.blur * 0.65 : Math.max(0, Math.min(1, b / 0.38));
     const fade = Math.max(0, 1 - Math.max(0, b - 0.02) / 0.34);
-    const blur = drift * drift * 1.1;
+    const blur = warmup?.active ? warmup.blur : drift * drift * 1.1;
 
     const baseOpacity = calm
       ? 0.78
       : avatarState === "awake"
         ? 0.96
         : 0.86;
-    const opacity = fade * baseOpacity;
+    const opacity = warmup?.active ? warmup.opacity : fade * baseOpacity;
 
-    if (opacity <= 0.01) {
+    if (warmup?.active) {
+      group.visible = warmup.visible;
+      if (!warmup.visible) return;
+    } else if (opacity <= 0.01) {
       group.visible = false;
       return;
+    } else {
+      group.visible = true;
     }
-    group.visible = true;
 
     let px = pointerRef.current.x;
     let py = pointerRef.current.y;

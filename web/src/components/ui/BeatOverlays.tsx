@@ -18,7 +18,7 @@ interface BeatOverlaysProps {
 
 /**
  * Editorial overlays with ZERO top bar and ZERO React re-renders during scroll:
- * - Always mounted (pre-rasterized Shippori Mincho glyphs prevent first-scroll hitch)
+ * - Always mounted (pre-rasterized Reggae One glyphs prevent first-scroll hitch)
  * - Opacities and Beat 2 word-by-word brightening update directly on DOM refs in rAF
  */
 export function BeatOverlays({
@@ -71,7 +71,7 @@ export function BeatOverlays({
         talk.style.pointerEvents = b1Op > 0.2 ? "auto" : "none";
       }
 
-      // Beat 2 split Shippori Mincho title
+      // Beat 2 split Reggae One glass title
       const b2Op =
         p < 0.28 || p > 0.84
           ? 0
@@ -125,24 +125,25 @@ export function BeatOverlays({
           transform: "translate3d(-50%, -50%, 0)",
         }}
         className={[
-          "group/roll glass-cta-text fixed whitespace-nowrap font-medium tracking-[0.03em] focus-visible:outline-2 focus-visible:outline-white focus-visible:outline-offset-4",
-          isDesktop ? "text-[34px]" : "text-[26px]",
+          "group/roll glass-cta-text fixed whitespace-nowrap font-normal tracking-[0.03em] focus-visible:outline-2 focus-visible:outline-white focus-visible:outline-offset-4",
+          isDesktop ? "text-[30px]" : "text-[24px]",
         ].join(" ")}
       >
         <RollLabel>Talk to her</RollLabel>
       </button>
 
-      {/* Beat 2: Always mounted (hidden at opacity 0) so fonts pre-rasterize before first scroll */}
+      {/* Beat 2: Always mounted & layer-promoted (hidden at opacity 0) so glyphs pre-rasterize before first scroll */}
       {isDesktop ? (
         <div
           ref={b2WrapRef}
-          style={{ opacity: 0 }}
-          className="pointer-events-none fixed inset-0 flex items-center justify-between px-[5vw]"
+          style={{ opacity: 0, willChange: "opacity", transform: "translateZ(0)" }}
+          className="pointer-events-none fixed inset-0 flex items-center justify-between px-[4.5vw]"
         >
-          <p className="glass-title-text flex max-w-[28vw] flex-wrap gap-x-[0.26em] text-[clamp(44px,5.2vw,76px)] font-medium leading-[1.08] tracking-tight">
+          <p className="glass-title-text flex max-w-[30vw] flex-wrap gap-x-[0.26em] text-[clamp(34px,4.3vw,58px)] font-normal leading-[1.12] tracking-[0.01em]">
             {leftWords.map((w, i) => (
               <span
                 key={`l-${w}-${i}`}
+                className="glass-title-word"
                 ref={(el) => {
                   wordRefs.current[i] = el;
                 }}
@@ -152,10 +153,11 @@ export function BeatOverlays({
             ))}
           </p>
 
-          <p className="glass-title-text flex max-w-[28vw] flex-wrap justify-end gap-x-[0.26em] text-right text-[clamp(44px,5.2vw,76px)] font-medium leading-[1.08] tracking-tight">
+          <p className="glass-title-text flex max-w-[30vw] flex-wrap justify-end gap-x-[0.26em] text-right text-[clamp(34px,4.3vw,58px)] font-normal leading-[1.12] tracking-[0.01em]">
             {rightWords.map((w, i) => (
               <span
                 key={`r-${w}-${i}`}
+                className="glass-title-word"
                 ref={(el) => {
                   wordRefs.current[leftWords.length + i] = el;
                 }}
@@ -168,13 +170,14 @@ export function BeatOverlays({
       ) : (
         <div
           ref={b2WrapRef}
-          style={{ opacity: 0 }}
+          style={{ opacity: 0, willChange: "opacity", transform: "translateZ(0)" }}
           className="pointer-events-none fixed top-[9vh] right-4 left-4 flex justify-center"
         >
-          <p className="glass-title-text flex flex-wrap justify-center gap-x-[0.24em] text-center text-[clamp(30px,8.5vw,42px)] font-medium leading-tight tracking-tight">
+          <p className="glass-title-text flex flex-wrap justify-center gap-x-[0.24em] text-center text-[clamp(26px,7.6vw,38px)] font-normal leading-tight tracking-[0.01em]">
             {[...leftWords, ...rightWords].map((w, i) => (
               <span
                 key={`m-${w}-${i}`}
+                className="glass-title-word"
                 ref={(el) => {
                   wordRefs.current[i] = el;
                 }}
@@ -189,7 +192,7 @@ export function BeatOverlays({
       {/* Quiet hint / mumble / failed-wake retry message near her in Beat 2 */}
       <div
         ref={b2HintRef}
-        style={{ opacity: 0 }}
+        style={{ opacity: 0, willChange: "opacity" }}
         className="pointer-events-none fixed right-4 bottom-[3.5vh] left-4 flex justify-center"
       >
         {quietHint && (

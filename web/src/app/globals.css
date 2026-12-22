@@ -12,7 +12,7 @@
   --fill-indigo: #2b3566;
   --key-warm: #ffe9dc;
   --ease-ayaka: cubic-bezier(0.16, 1, 0.3, 1);
-  --font-display: "Shippori Mincho", Georgia, serif;
+  --font-display: "Reggae One", system-ui, sans-serif;
   --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
 }
 
@@ -69,30 +69,45 @@ textarea:focus-visible {
   box-shadow: none !important;
 }
 
-/* Reusable glass-title text styling (Shippori Mincho, crisp rim highlight) */
+/* Glass anime-title text styling (Reggae One, light-to-blue fill, thin bright edge, soft glow) */
 .glass-title-text {
   font-family: var(--font-display);
-  color: rgba(238, 242, 248, 0.88);
-  text-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.38),
-    0 0 18px rgba(95, 214, 208, 0.16),
-    0 6px 26px rgba(3, 5, 10, 0.6);
+  font-weight: 400;
+  color: #e8f4ff;
+  filter: drop-shadow(0 0 1px rgba(244, 251, 255, 0.68))
+    drop-shadow(0 0 12px rgba(124, 200, 255, 0.36))
+    drop-shadow(0 4px 18px rgba(3, 6, 14, 0.78));
 }
 
-.glass-cta-text {
-  font-family: var(--font-display);
-  color: rgba(255, 255, 255, 0.94);
+.glass-title-word {
+  display: inline-block;
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.98) 0%,
-    rgba(220, 232, 248, 0.78) 55%,
-    rgba(255, 255, 255, 0.92) 100%
+    #f9fcff 0%,
+    #dbeeff 46%,
+    #8bcdf9 100%
   );
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
-  filter: drop-shadow(0 1px 1px rgba(255, 255, 255, 0.25))
-    drop-shadow(0 4px 16px rgba(3, 5, 10, 0.82));
+}
+
+.glass-cta-text {
+  font-family: var(--font-display);
+  font-weight: 400;
+  color: #eff7ff;
+  background: linear-gradient(
+    180deg,
+    #ffffff 0%,
+    #dceeff 48%,
+    #93cff9 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 0 1px rgba(244, 251, 255, 0.66))
+    drop-shadow(0 0 12px rgba(124, 200, 255, 0.36))
+    drop-shadow(0 4px 16px rgba(3, 6, 14, 0.85));
 }
 
 /* Hide native cursor on desktop fine-pointer when custom glass cursor is active */

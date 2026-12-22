@@ -149,6 +149,7 @@ export function VisualNovelPanel({
         opacity: 0,
         transform: `translate3d(0, ${isDesktop ? 28 : 36}px, 0)`,
         pointerEvents: "none",
+        willChange: "transform, opacity",
       }}
       className={[
         "fixed z-30 transition-colors duration-700",
@@ -170,7 +171,7 @@ export function VisualNovelPanel({
       >
         {/* Quiet top row: speaker name + History / Clear when relevant */}
         <div className="mb-3 flex items-baseline justify-between gap-4">
-          <span className="font-display text-xl font-semibold tracking-tight text-[#eef2f8]">
+          <span className="font-display glass-title-word text-[21px] font-normal tracking-[0.02em]">
             Ayaka
           </span>
 
