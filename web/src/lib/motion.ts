@@ -13,14 +13,6 @@ export const JUMP_DURATION = 1.4;
 /** Smoothed progress rate: current += (target - current) * min(1, dt * 10) */
 export const SMOOTH_PROGRESS_RATE = 10;
 
-/** Opening sequence timings (seconds) */
-export const OPENING_LETTERS = ["A", "y", "a", "k", "a"] as const;
-export const OPENING_LETTER_DURATION_S = 0.5;
-export const OPENING_LETTER_STAGGER_S = 0.04;
-export const OPENING_WIPE_START_S = 0.78;
-export const OPENING_WIPE_DURATION_S = 0.6;
-export const OPENING_TOTAL_S = OPENING_WIPE_START_S + OPENING_WIPE_DURATION_S + 0.06;
-
 /** Masked line reveal & element rise timings (seconds) */
 export const MASK_LINE_DURATION_S = 1.2;
 export const MASK_LINE_STAGGER_S = 0.06;

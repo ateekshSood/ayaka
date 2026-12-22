@@ -51,6 +51,7 @@ export default function HomePage() {
 
   const [tapReaction, setTapReaction] = useState<TapReaction | null>(null);
   const [mumble, setMumble] = useState<string | null>(null);
+  const [fallbackActive, setFallbackActive] = useState(false);
 
   const headBtnRef = useRef<HTMLButtonElement | null>(null);
   const talkBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -206,28 +207,32 @@ export default function HomePage() {
         mumble={mumble}
         onHeadBounds={handleHeadBounds}
         onTapFallbackFace={handleTapFace}
+        onFallbackChange={setFallbackActive}
       />
 
-      {/* Real accessible head/face hitbox following her head bone at every beat & screen size */}
-      <button
-        ref={headBtnRef}
-        type="button"
-        id="ayaka-face-hitbox"
-        aria-label={
-          chat.avatarState === "awake"
-            ? chat.calm
-              ? "Ayaka"
-              : "Tap Ayaka"
-            : chat.avatarState === "stirring"
-              ? "Ayaka is waking up"
-              : "Wake Ayaka"
-        }
-        onClick={handleTapFace}
-        className="fixed z-25 rounded-full bg-transparent focus-visible:outline-2 focus-visible:outline-white focus-visible:outline-offset-2"
-        style={{ left: "40%", top: "10%", width: "20%", height: "30%" }}
-      />
+      {/* Real accessible head/face hitbox following her head bone at every beat & screen size.
+          Omitted in no-WebGL fallback mode so only one wake button exists. */}
+      {!fallbackActive && (
+        <button
+          ref={headBtnRef}
+          type="button"
+          id="ayaka-face-hitbox"
+          aria-label={
+            chat.avatarState === "awake"
+              ? chat.calm
+                ? "Ayaka"
+                : "Tap Ayaka"
+              : chat.avatarState === "stirring"
+                ? "Ayaka is waking up"
+                : "Wake Ayaka"
+          }
+          onClick={handleTapFace}
+          className="fixed z-25 rounded-full bg-transparent focus-visible:outline-2 focus-visible:outline-white focus-visible:outline-offset-2"
+          style={{ left: "40%", top: "10%", width: "20%", height: "30%" }}
+        />
+      )}
 
-      {/* Beat 1 glass "Talk to her" over hoodie + Beat 2 split Shippori Mincho glass title */}
+      {/* Beat 1 glass "Talk to her" over hoodie + Beat 2 split Reggae One glass title */}
       <BeatOverlays
         progressRef={scroll.progressRef}
         avatarState={chat.avatarState}

@@ -62,10 +62,10 @@ export function AvatarFallbackFigure({
 
       <div
         aria-hidden="true"
-        className="font-display pointer-events-none absolute left-1/2 -translate-x-1/2 text-center font-semibold tracking-tight text-[#eef2f8] select-none"
+        className="font-display pointer-events-none absolute left-1/2 -translate-x-1/2 text-center font-normal tracking-tight text-[#eef2f8] select-none"
         style={{
           top: isDesktop ? "14%" : "12%",
-          fontSize: isDesktop ? "clamp(120px, 22vw, 280px)" : "clamp(72px, 24vw, 130px)",
+          fontSize: isDesktop ? "clamp(110px, 20vw, 240px)" : "clamp(64px, 22vw, 118px)",
           opacity: isAsleep ? 0.2 : 0.28,
         }}
       >
