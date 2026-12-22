@@ -17,6 +17,7 @@ export type AvatarState = "asleep" | "stirring" | "awake";
 export type ExpressionName =
   | "neutral"
   | "happy"
+  | "smileClosed"
   | "sad"
   | "flustered"
   | "surprised"

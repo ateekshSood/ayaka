@@ -15,10 +15,10 @@ import type {
 
 const DEFAULT_AVATAR_URL = "/avatar/ayaka.vrm";
 
-/** Expressions this controller blends every frame. */
+/** Expressions this controller blends every frame. Note: VRM `happy` (VRoid "Joy")
+ *  is deliberately excluded because it drops her mouth open with half-shut eyes. */
 const CONTROLLED_EXPRESSIONS = [
   "neutral",
-  "happy",
   "angry",
   "sad",
   "relaxed",
@@ -33,6 +33,7 @@ type ExpressionWeights = Partial<Record<ControlledExpression, number>>;
 
 /** Expressions where eyes stay mostly closed or winking, suppressing auto-blink. */
 const EYES_CLOSED_TRIGGERS = new Set<ExpressionTrigger["name"]>([
+  "smileClosed",
   "laugh",
   "flustered",
   "sleepy",
@@ -54,11 +55,11 @@ const EXPR_EASE_IN_S = 0.18;
 const EXPR_COOLDOWN_S = 0.22;
 const EXPR_EXIT_BLINK_S = 0.14;
 
-/** Wink timing: ~1.0s total, then settles into a soft open-eyed smile. */
-const WINK_EASE_IN_S = 0.14;
-const WINK_HOLD_S = 0.7;
-const WINK_EASE_OUT_S = 0.16;
-const WINK_SETTLE_SMILE_S = 2.6;
+/** Closed-eyes smile / wink timing: ~1.0s total, then settles into a soft open-eyed smile. */
+const SHORT_HOLD_EASE_IN_S = 0.14;
+const SHORT_HOLD_S = 0.7;
+const SHORT_HOLD_EASE_OUT_S = 0.16;
+const SETTLE_SMILE_S = 2.6;
 
 /** Midnight rim light color from DESIGN.md */
 const RIM_TEAL = new THREE.Color("#5FD6D0");
@@ -148,7 +149,6 @@ interface AnimationState {
 function createInitialWeights(): Record<ControlledExpression, number> {
   return {
     neutral: 0,
-    happy: 0,
     angry: 0,
     sad: 0,
     relaxed: 0,
@@ -177,6 +177,7 @@ function randomBlinkInterval(): number {
 
 /**
  * Maps an emoticon trigger onto VRM 1.0 preset expressions.
+ * Every smile uses `relaxed` (VRoid "Fun") so her mouth stays closed and gentle.
  */
 function buildTriggerWeights(
   trigger: ExpressionTrigger,
@@ -184,32 +185,30 @@ function buildTriggerWeights(
 ): ExpressionWeights {
   switch (trigger.name) {
     case "happy":
-      return { happy: trigger.weight };
+      return { relaxed: Math.min(0.65, trigger.weight) };
+    case "smileClosed":
+      return { relaxed: 0.6, blink: 1.0 };
     case "smug":
-      return { happy: 0.42 };
+      return { relaxed: 0.5 };
     case "wink":
       if (available.has("blinkLeft")) {
-        return { blinkLeft: 1.0, happy: 0.14 };
+        return { blinkLeft: 1.0, relaxed: 0.42 };
       }
-      return { happy: 0.55 };
+      return { relaxed: 0.55 };
     case "laugh":
-      return { happy: 0.9, blink: 0.95 };
+      return { relaxed: 0.85, blink: 0.95 };
     case "flustered":
-      return { happy: 0.35, angry: 0.22, blink: 0.55 };
+      return { relaxed: 0.35, angry: 0.22, blink: 0.55 };
     case "surprised":
       return { surprised: trigger.weight };
     case "sad":
       return { sad: trigger.weight };
     case "sleepy":
-      return available.has("relaxed")
-        ? { relaxed: 0.6, blink: 0.55 }
-        : { happy: 0.18, blink: 0.55 };
+      return { relaxed: 0.5, blink: 0.55 };
     case "thoughtful":
       return { neutral: 0.65, angry: 0.12 };
     case "uwu":
-      return available.has("relaxed")
-        ? { relaxed: 0.6, blink: 0.42 }
-        : { happy: 0.28, blink: 0.42 };
+      return { relaxed: 0.6, blink: 0.42 };
     case "neutral":
     default:
       return { neutral: 0.85 };
@@ -781,6 +780,10 @@ export function VrmAvatar({
 
         const exprMap = nextVrm.expressionManager?.expressionMap;
         availableExprRef.current = new Set(exprMap ? Object.keys(exprMap) : []);
+        // Ensure VRM "happy" (VRoid "Joy") stays strictly zeroed on every export.
+        if (nextVrm.expressionManager && availableExprRef.current.has("happy")) {
+          nextVrm.expressionManager.setValue("happy", 0);
+        }
 
         const isVrm0 = nextVrm.meta?.metaVersion === "0";
         const initialPose = createBaseBoneTargets(isVrm0);
@@ -788,12 +791,7 @@ export function VrmAvatar({
         if (initCalm) {
           initialPose.spineX = -0.02;
           setExpr(nextVrm, availableExprRef.current, "neutral", 0.85);
-          setExpr(
-            nextVrm,
-            availableExprRef.current,
-            availableExprRef.current.has("relaxed") ? "relaxed" : "happy",
-            availableExprRef.current.has("relaxed") ? 0.15 : 0.08,
-          );
+          setExpr(nextVrm, availableExprRef.current, "relaxed", 0.15);
         } else if (initState === "asleep") {
           const s0 = isVrm0 ? -1 : 1;
           initialPose.spineX = 0.03 * s0;
@@ -936,16 +934,16 @@ export function VrmAvatar({
       trigger.triggeredAt !== anim.lastTriggerAt
     ) {
       anim.lastTriggerAt = trigger.triggeredAt;
-      if (trigger.name === "wink") {
-        // Explicit ~1.0s wink lifecycle (0.14s in + 0.70s hold + 0.16s out),
-        // then smoothly settles into a soft open-eyed smile.
+      if (trigger.name === "wink" || trigger.name === "smileClosed") {
+        // Explicit ~1.0s lifecycle (0.14s in + 0.70s hold + 0.16s out),
+        // then smoothly settles into a soft open-eyed closed-mouth smile.
         anim.winkSmileElapsed = null;
         anim.activeTrigger = {
           trigger,
           elapsed: 0,
-          easeInS: WINK_EASE_IN_S,
-          holdS: WINK_HOLD_S,
-          easeOutS: WINK_EASE_OUT_S,
+          easeInS: SHORT_HOLD_EASE_IN_S,
+          holdS: SHORT_HOLD_S,
+          easeOutS: SHORT_HOLD_EASE_OUT_S,
         };
       } else {
         anim.activeTrigger = {
@@ -1069,11 +1067,7 @@ export function VrmAvatar({
 
     if (isCalm) {
       desired.neutral = 0.85;
-      if (available.has("relaxed")) {
-        desired.relaxed = 0.15;
-      } else {
-        desired.happy = 0.08;
-      }
+      desired.relaxed = 0.15;
     } else if (state === "asleep") {
       desired.blink = 1.0;
     } else if (state === "stirring") {
@@ -1092,7 +1086,7 @@ export function VrmAvatar({
       if (tapEnv > 0) {
         if (anim.tapKind === "awake-blink") {
           desired.blink = Math.max(desired.blink ?? 0, tapEnv > 0.35 ? 1.0 : 0.0);
-          desired.happy = Math.max(desired.happy ?? 0, 0.25 * tapEnv);
+          desired.relaxed = Math.max(desired.relaxed ?? 0, 0.4 * tapEnv);
           suppressAutoBlink = true;
         } else if (anim.tapKind === "awake-surprised") {
           desired.surprised = Math.max(desired.surprised ?? 0, 0.82 * tapEnv);
@@ -1122,7 +1116,7 @@ export function VrmAvatar({
                 : p > 0.78
                   ? smoothstep((1 - p) / 0.22)
                   : 1;
-            desired.happy = Math.max(desired.happy ?? 0, smile * 0.36);
+            desired.relaxed = Math.max(desired.relaxed ?? 0, smile * 0.6);
           } else {
             anim.wakeElapsed = null;
           }
@@ -1139,9 +1133,10 @@ export function VrmAvatar({
         const totalEnd = totalHold + easeOutS;
 
         if (elapsed >= totalEnd) {
-          const wasWink = active.name === "wink";
+          const shouldSettleSmile =
+            active.name === "wink" || active.name === "smileClosed";
           anim.activeTrigger = null;
-          if (wasWink) {
+          if (shouldSettleSmile) {
             anim.winkSmileElapsed = 0;
           }
         } else {
@@ -1150,8 +1145,12 @@ export function VrmAvatar({
             envelope = smoothstep(elapsed / easeInS);
           } else if (elapsed > totalHold) {
             envelope = smoothstep((totalEnd - elapsed) / easeOutS);
-            // Soft blink on exit for non-wink expressions only.
-            if (active.name !== "wink" && !isReduced) {
+            // Soft blink on exit for non-wink/non-smileClosed expressions only.
+            if (
+              active.name !== "wink" &&
+              active.name !== "smileClosed" &&
+              !isReduced
+            ) {
               const blinkT = elapsed - totalHold;
               if (blinkT < EXPR_EXIT_BLINK_S) {
                 desired.blink = Math.max(
@@ -1173,23 +1172,26 @@ export function VrmAvatar({
             desired[key] = Math.max(desired[key] ?? 0, val);
           }
 
-          // Cross-fade into soft smile as wink opens.
-          if (active.name === "wink" && elapsed > totalHold) {
+          // Cross-fade into soft open-eyed smile as wink or ^_^ opens.
+          if (
+            (active.name === "wink" || active.name === "smileClosed") &&
+            elapsed > totalHold
+          ) {
             const outP = smoothstep((elapsed - totalHold) / easeOutS);
-            desired.happy = Math.max(desired.happy ?? 0, 0.3 * outP);
+            desired.relaxed = Math.max(desired.relaxed ?? 0, 0.58 * outP);
           }
         }
       }
 
-      // Soft open-eyed smile after a wink completes.
+      // Soft open-eyed closed-mouth smile after a wink or ^_^ completes.
       if (anim.winkSmileElapsed !== null) {
         anim.winkSmileElapsed += dt;
-        const p = anim.winkSmileElapsed / WINK_SETTLE_SMILE_S;
+        const p = anim.winkSmileElapsed / SETTLE_SMILE_S;
         if (p >= 1) {
           anim.winkSmileElapsed = null;
         } else {
           const fadeOut = p > 0.65 ? smoothstep((1 - p) / 0.35) : 1;
-          desired.happy = Math.max(desired.happy ?? 0, 0.3 * fadeOut);
+          desired.relaxed = Math.max(desired.relaxed ?? 0, 0.58 * fadeOut);
         }
       }
     }
@@ -1288,7 +1290,8 @@ export function VrmAvatar({
         },
         blinkLeft: Number(anim.weights.blinkLeft.toFixed(3)),
         blink: Number(anim.weights.blink.toFixed(3)),
-        happy: Number(anim.weights.happy.toFixed(3)),
+        relaxed: Number(anim.weights.relaxed.toFixed(3)),
+        happy: 0,
         avatarMinZ: Number(m.minZ.toFixed(3)),
         avatarMaxZ: Number(m.maxZ.toFixed(3)),
         worldMetrics: m,
