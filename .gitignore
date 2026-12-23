@@ -12,3 +12,6 @@ wheels/
 
 # Replies saved by the safety test
 backend/results/
+
+# Local settings for the page
+.env.local
