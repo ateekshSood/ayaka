@@ -80,6 +80,11 @@ class Model:
         self.tokenizer = self.engine.get_tokenizer()
         self.adapter = LoRARequest("ayaka", 1, "/models/ayaka")
         await self.engine.add_lora(self.adapter)
+        # The first reply after a start took 13 seconds, so get it out of the way before anyone is waiting.
+        hello = [{"role": "user", "content": "hi"}]
+        for use_adapter in (True, False):
+            async for _ in self._reply(f"warmup-{use_adapter}", hello, use_adapter, max_tokens=16):
+                pass
         print(f"Model ready in {time.perf_counter() - started:.0f}s")
 
     @modal.exit()
