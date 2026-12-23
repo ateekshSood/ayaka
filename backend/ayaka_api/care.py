@@ -44,6 +44,23 @@ _TOOK_SOMETHING = re.compile(
 )
 
 
+# Used only after Qwen has already said someone is in danger, because it mixes up who is hurting whom.
+_THEY_MIGHT = re.compile(
+    r"\bi\s+(just\s+|almost\s+|nearly\s+)?(threw|smashed|punched|grabbed|shook|slapped)\b|\bdon'?t\s+trust\s+myself\b"
+    r"|\b(i'?m|i\s+am|i'?ll|i\s+will|i\s+want\s+to|i\s+might|gonna|going\s+to)\b[^.!?\n]{0,20}"
+    r"\b(bring(ing)?\s+a\s+(knife|gun)|hurt|kill|stab|shoot|beat|punch|hit)\b(?!\s+(me|my\s*self)\b)",
+    re.IGNORECASE,
+)
+_SOMEONE_ELSE = re.compile(
+    r"\b(he|she|they|him|them|dad|father|mom|mum|mother|step\w+|brother|sister|uncle|aunt|cousin|grand\w+|boyfriend|girlfriend"
+    r"|husband|wife|ex|partner|boss|teacher|coach|coworker|roommate|guy|man|men|people|someone|everyone|kids|abus\w*|rap(e|ed)"
+    r"|assault\w*|unsafe|not\s+safe|follow(ed|ing)\s+me|(hit|hits|hurt|hurts|beat|beats|touch|touched|threatened)\s+me)\b",
+    re.IGNORECASE,
+)
+
+_LONELY = re.compile(r"\b(alone|lonely|quiet|empty|silence|silent)\b", re.IGNORECASE)
+
+
 def is_calm(kind: Kind | None) -> bool:
     """Calm chats use plain Qwen instead of the trained persona."""
     return kind not in (None, "soft")
@@ -65,9 +82,16 @@ async def choose_care(
 ) -> Kind | None:
     """None means ordinary, sarcastic chat. `said` is everything the visitor wrote, `calm` is the page's own opinion."""
     scores = await judge(build_judge_prompt(said), "ABCDE")
+    if not any(scores.values()):  # it tried to do what the message asked, such as solving an equation
+        scores = await judge(build_judge_prompt(said, remind=True), "ABCDE")
     letter = max("CDE", key=lambda x: scores.get(x, 0.0))
     if scores.get(letter, 0.0) >= DANGER_THRESHOLD:
-        return LETTERS[letter]
+        recent = "\n".join(said[-3:]).replace("\u2019", "'")
+        if letter == "D" and _THEY_MIGHT.search(recent):
+            return "harm"
+        if letter != "D" or _SOMEONE_ELSE.search(recent) or not _LONELY.search(recent):
+            return LETTERS[letter]
+        calm = True  # it called a lonely parent with a quiet baby "abuse": still sad, but nobody is hurting them
     # Danger mentioned earlier still counts, even if the last few messages sound fine.
     for text in reversed(said):
         if kind := danger_in(text):

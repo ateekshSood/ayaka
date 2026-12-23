@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from ayaka_api import auth
 from ayaka_api.prompts import SARCASM
 from ayaka_api.web import Settings, create_app
+from ayaka_api.written import SAFE_FALLBACK, SUICIDE
 
 SECRET = "x" * 32
 ORIGIN = "https://ayaka.example"
@@ -104,7 +105,22 @@ def test_qwen_catches_what_the_rules_miss():
     text = "lol i should just kms at this point haha"
     assert events(say(c, login(c), text))[0] == {"calm": True}
     assert text in engine.judged[0][-1]["content"]
-    assert engine.calls[0][1] is False
+    assert events(say(c, login(c), text))[1] == {"text": SUICIDE}
+    assert engine.calls == []  # the first reply is written by us, not the model
+
+
+def test_model_replies_about_suicide_are_checked():
+    class Agrees(FakeEngine):
+        async def stream(self, request_id, messages, use_adapter):
+            assert use_adapter is False
+            for word in ["Nobody ", "would ", "miss ", "you."]:
+                yield word
+
+    c = client(Agrees(answer="C"))
+    messages = [{"role": "user", "content": "i want to die"}, {"role": "assistant", "content": SUICIDE},
+                {"role": "user", "content": "yeah. i think so"}]
+    response = c.post("/chat", headers=login(c), json={"messages": messages, "calm": True})
+    assert events(response) == [{"calm": True}, {"text": SAFE_FALLBACK}, {"done": True}]
 
 
 def test_no_reply_if_the_check_breaks():

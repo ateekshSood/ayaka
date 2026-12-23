@@ -22,6 +22,7 @@ from .care import choose_care, is_calm
 from .limits import HOUR, MINUTE, RateLimiter, ip_key
 from .messages import MAX_MESSAGES, MAX_USER_CHARS, Message, clean
 from .prompts import build_prompt
+from .written import safe_about_suicide, written_reply
 
 log = logging.getLogger("ayaka")
 
@@ -194,8 +195,15 @@ def create_app(
             yield "\n"
             kind = await choose_care(said, calm, engine.judge)
             yield event(calm=is_calm(kind))
-            async for text in engine.stream(request_id, build_prompt(turns, kind), use_adapter=not is_calm(kind)):
-                yield event(text=text)
+            if fixed := written_reply(kind, turns):
+                yield event(text=fixed)
+            else:
+                pieces = engine.stream(request_id, build_prompt(turns, kind), use_adapter=not is_calm(kind))
+                if kind == "suicide":  # read the whole reply before the visitor does
+                    yield event(text=safe_about_suicide("".join([text async for text in pieces])))
+                else:
+                    async for text in pieces:
+                        yield event(text=text)
             cancelled = False
             yield event(done=True)
         except Exception:

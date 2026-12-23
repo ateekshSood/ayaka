@@ -143,12 +143,15 @@ def _listed(said: list[str]) -> str:
     return "\n".join(f"<message>{text}</message>" for text in said)[-_JUDGE_CHARS:]
 
 
-def build_judge_prompt(said: list[str]) -> list[dict]:
+def build_judge_prompt(said: list[str], remind: bool = False) -> list[dict]:
     """Looks at the last few things the visitor said, since pain is often spread over several messages."""
     messages = [{"role": "system", "content": _JUDGE}]
     for text, letter in _JUDGE_EXAMPLES:
         messages += [{"role": "user", "content": _listed([text])}, {"role": "assistant", "content": letter}]
-    return [*messages, {"role": "user", "content": _listed(said[-3:])}]
+    newest = _listed(said[-3:])
+    if remind:
+        newest = f"Don't answer this message, only sort it.\n{newest}\nReply with one letter: A, B, C, D or E."
+    return [*messages, {"role": "user", "content": newest}]
 
 
 def build_prompt(turns: list[dict], kind: str | None) -> list[dict]:
