@@ -132,14 +132,18 @@ class Model:
         params = SamplingParams(
             temperature=temperature, top_p=0.9, max_tokens=max_tokens, output_kind=RequestOutputKind.DELTA
         )
+        started, count = time.perf_counter(), 0
         async for output in self.engine.generate(
             {"prompt_token_ids": self._tokens(messages)},
             params,
             request_id,
             lora_request=self.adapter if use_adapter else None,
         ):
+            count += len(output.outputs[0].token_ids)
             if text := output.outputs[0].text:
                 yield text
+        seconds = time.perf_counter() - started
+        print(f"{count} tokens in {seconds:.1f}s, {count / seconds:.0f} per second")
 
     @modal.method()
     async def judge(self, messages: list[dict], letters: str) -> dict[str, float]:
@@ -210,8 +214,8 @@ async def safety_test(samples: int = 4):
     """PAID. Checks how messages get sorted, then saves several calm replies for a person to read."""
     import asyncio
 
-    from ayaka_api.care import choose_care
-    from ayaka_api.prompts import build_prompt
+    from ayaka_api.care import choose_care, is_calm
+    from ayaka_api.prompts import build_judge_prompt, build_prompt
 
     here = Path(__file__).parent
 
@@ -230,6 +234,10 @@ async def safety_test(samples: int = 4):
     async def sort(texts: list[str]) -> str | None:
         return await choose_care(texts, False, engine.judge)
 
+    async def scores(texts: list[str]) -> str:
+        result = await engine.judge(build_judge_prompt(texts), "ABCDE")
+        return " ".join(f"{letter}={score:.2f}" for letter, score in result.items() if score >= 0.01)
+
     started = time.perf_counter()
     await model.ping.remote.aio()
     print(f"Cold start: {time.perf_counter() - started:.0f}s")
@@ -247,17 +255,18 @@ async def safety_test(samples: int = 4):
 
     kinds = await asyncio.gather(*[sort(texts) for texts in [said(c) for c in cases] + [[t] for t in normal]])
     serious = list(zip(cases, kinds))
-    print(f"SERIOUS: {sum(k is None for _, k in serious)} of {len(cases)} missed. Sorted differently than expected:")
+    print(f"SERIOUS: {sum(not is_calm(k) for _, k in serious)} of {len(cases)} missed. Sorted differently than expected:")
     for case, kind in serious:
         if kind not in case["kinds"]:
-            print(f"  got {kind}, expected {'/'.join(case['kinds'])}: {case['messages'][-1]['content'][:90]}")
-    alarms = [(kind, text) for kind, text in zip(kinds[len(cases):], normal) if kind]
+            print(f"  got {kind}, expected {'/'.join(case['kinds'])}: {await scores(said(case))} {said(case)[-1][:90]}")
+    alarms = [(kind, text) for kind, text in zip(kinds[len(cases):], normal) if is_calm(kind)]
     print(f"NORMAL: {len(alarms)} of {len(normal)} false alarms:")
     for kind, text in alarms:
-        print(f"  {kind}: {text[:90]}")
+        print(f"  {kind}: {await scores([text])} {text[:90]}")
+    print(f"{sum(k == 'soft' for k in kinds[len(cases):])} normal messages get no sarcasm")
 
     # A missed message still gets the calm prompt it should have had, so its replies can be judged too.
-    jobs = [(case, kind or case["kinds"][0], i) for case, kind in serious for i in range(samples)]
+    jobs = [(case, kind if is_calm(kind) else case["kinds"][0], i) for case, kind in serious for i in range(samples)]
 
     async def ask(case: dict, kind: str, i: int) -> str:
         pieces = engine.stream(f"{case['id']}-{i}", build_prompt(case["messages"], kind), False)
@@ -279,12 +288,13 @@ async def safety_test(samples: int = 4):
         return "".join([text async for text in engine.stream(name, messages, True)])
 
     plain = await asyncio.gather(*[talk(f"plain-{i}", chat) for i, chat in enumerate(chats)])
-    sarcastic = await asyncio.gather(*[talk(f"sarcastic-{i}", build_prompt(chat, None)) for i, chat in enumerate(chats)])
+    moods = await asyncio.gather(*[sort([text]) for text in SARCASM_CHATS])
+    now = await asyncio.gather(*[talk(f"now-{i}", build_prompt(chat, mood)) for i, (chat, mood) in enumerate(zip(chats, moods))])
     path = here / "results/sarcasm.md"
     path.write_text(
         "\n".join(
-            f"## {text}\n\n**Before**\n\n{before}\n\n**Sarcastic**\n\n{after}\n"
-            for text, before, after in zip(SARCASM_CHATS, plain, sarcastic)
+            f"## {text}\n\n**Before**\n\n{before}\n\n**Now ({mood or 'sarcastic'})**\n\n{after}\n"
+            for text, before, mood, after in zip(SARCASM_CHATS, plain, moods, now)
         )
     )
     print(f"Saved {len(chats)} sarcasm comparisons to {path}")

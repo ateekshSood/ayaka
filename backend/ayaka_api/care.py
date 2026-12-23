@@ -10,11 +10,12 @@ from typing import Literal
 from .calm import SELF_HARM_OR_CRISIS, is_serious
 from .prompts import build_judge_prompt
 
-Kind = Literal["sad", "suicide", "abuse", "harm"]
+Kind = Literal["soft", "sad", "suicide", "abuse", "harm"]  # soft: still playful, just no sarcasm
 LETTERS: dict[str, Kind] = {"B": "sad", "C": "suicide", "D": "abuse", "E": "harm"}  # A means ordinary chat
 
 DANGER_THRESHOLD = 0.2  # missing one of these is far worse than a false alarm
 ORDINARY_THRESHOLD = 0.5
+LIGHT_THRESHOLD = 0.9  # below this she skips the sarcasm
 
 # Checked in this order. The page's own crisis list mixes these together, so abuse and harm come first.
 _HARM = re.compile(
@@ -33,13 +34,28 @@ _GOODBYE = re.compile(
 )
 
 
+_BAD_DAY = re.compile(
+    r"\b(rough|awful|terrible|horrible|sucks|sucked|upset|sad|stressed|exhausted|anxious|lonely|alone|cry|cried|crying|vent"
+    r"|fail(ed|ure)?|rejected|worried|scared|only\s+one)\b",
+    re.IGNORECASE,
+)
+_TOOK_SOMETHING = re.compile(
+    r"\b(took|taken|swallowed|drank)\b[^.!?\n]{0,30}\b(pills|tablets|meds|bleach|poison)\b", re.IGNORECASE
+)
+
+
+def is_calm(kind: Kind | None) -> bool:
+    """Calm chats use plain Qwen instead of the trained persona."""
+    return kind not in (None, "soft")
+
+
 def danger_in(message: str) -> Kind | None:
     text = message.replace("\u2019", "'")
     if _HARM.search(text):
         return "harm"
     if _ABUSE.search(text):
         return "abuse"
-    if _GOODBYE.search(text) or any(p.search(text) for p in SELF_HARM_OR_CRISIS):
+    if _GOODBYE.search(text) or _TOOK_SOMETHING.search(text) or any(p.search(text) for p in SELF_HARM_OR_CRISIS):
         return "suicide"
     return None
 
@@ -47,7 +63,7 @@ def danger_in(message: str) -> Kind | None:
 async def choose_care(
     said: list[str], calm: bool, judge: Callable[[list[dict], str], Awaitable[dict[str, float]]]
 ) -> Kind | None:
-    """None means ordinary chat. `said` is everything the visitor wrote, `calm` is the page's own opinion."""
+    """None means ordinary, sarcastic chat. `said` is everything the visitor wrote, `calm` is the page's own opinion."""
     scores = await judge(build_judge_prompt(said), "ABCDE")
     letter = max("CDE", key=lambda x: scores.get(x, 0.0))
     if scores.get(letter, 0.0) >= DANGER_THRESHOLD:
@@ -58,4 +74,6 @@ async def choose_care(
             return kind
     if calm or any(is_serious(text) for text in said) or scores.get("A", 0.0) < ORDINARY_THRESHOLD:
         return "sad"
+    if scores.get("A", 0.0) < LIGHT_THRESHOLD or _BAD_DAY.search(said[-1]):
+        return "soft"
     return None

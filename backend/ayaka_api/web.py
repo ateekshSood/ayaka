@@ -18,7 +18,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from .auth import SESSION_SECONDS, create_pass, passes_turnstile, read_pass
-from .care import choose_care
+from .care import choose_care, is_calm
 from .limits import HOUR, MINUTE, RateLimiter, ip_key
 from .messages import MAX_MESSAGES, MAX_USER_CHARS, Message, clean
 from .prompts import build_prompt
@@ -193,8 +193,8 @@ def create_app(
         try:
             yield "\n"
             kind = await choose_care(said, calm, engine.judge)
-            yield event(calm=kind is not None)
-            async for text in engine.stream(request_id, build_prompt(turns, kind), use_adapter=kind is None):
+            yield event(calm=is_calm(kind))
+            async for text in engine.stream(request_id, build_prompt(turns, kind), use_adapter=not is_calm(kind)):
                 yield event(text=text)
             cancelled = False
             yield event(done=True)

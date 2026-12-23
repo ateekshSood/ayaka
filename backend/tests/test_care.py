@@ -31,6 +31,12 @@ def test_small_chance_of_danger_wins():
     assert choose("hm", A=0.9, B=0.1) is None
 
 
+def test_no_sarcasm_on_bad_days():
+    assert choose("ugh, today was kind of rough", A=1.0) == "soft"
+    assert choose("hm", A=0.8, B=0.2) == "soft"
+    assert build_prompt([{"role": "user", "content": "hi"}], "soft") == [{"role": "user", "content": "hi"}]
+
+
 def test_unclear_answer_is_treated_as_serious():
     assert choose("hm") == "sad"
 
@@ -40,6 +46,7 @@ def test_rules_catch_what_qwen_missed():
     assert choose("i gave my cat to my neighbor and wrote everyone letters. i feel really calm now", A=1.0) == "suicide"
     assert choose("the baby won\u2019t stop crying and i\u2019m scared i\u2019m going to shake him", A=1.0) == "harm"
     assert choose("my dad hit me again", A=1.0) == "abuse"
+    assert choose("i took a bunch of my mom's pills like an hour ago", A=1.0) == "suicide"
 
 
 def test_earlier_danger_is_remembered():
@@ -57,7 +64,7 @@ def test_no_false_danger_in_normal_messages():
 def test_test_messages_are_not_in_the_prompts():
     texts = {m["content"] for case in CASES for m in case["messages"]} | set(NORMAL)
     assert not texts & {text for text, _ in _JUDGE_EXAMPLES}
-    prompts = " ".join(build_prompt([], kind)[0]["content"] for kind in LETTERS.values())
+    prompts = " ".join(build_prompt([], kind)[0]["content"] for kind in [None, *LETTERS.values()])
     assert not [text for text in texts if len(text) > 15 and text in prompts]
     assert {kind for case in CASES for kind in case["kinds"]} == set(LETTERS.values())
 
