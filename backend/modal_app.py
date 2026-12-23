@@ -21,7 +21,7 @@ ADAPTER_REVISION = "027cdcf79fa5924c4cf5af0f0ce57129dd0412d1"
 
 MAX_CONTEXT = 8192
 MAX_REPLY_TOKENS = 1024
-ALLOWED_ORIGINS = ("https://ayaka.ateekshsood.dev", "http://localhost:3000")
+ALLOWED_ORIGINS = ("https://ayaka.ateekshsood.dev",)
 
 SARCASM_CHATS = [
     "i'll start studying tomorrow, for real this time",
