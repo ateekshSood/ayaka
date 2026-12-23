@@ -200,7 +200,11 @@ function StoryCameraRig({
   const rawPointerRef = useRef({ x: 0, y: 0 });
 
   useEffect(() => {
+    const isInsideChatPanel = (target: EventTarget | null): boolean =>
+      target instanceof Element && Boolean(target.closest(".liquid-glass-panel"));
+
     const onMove = (e: PointerEvent) => {
+      if (e.pointerType !== "mouse" && isInsideChatPanel(e.target)) return;
       const w = window.innerWidth || 1;
       const h = window.innerHeight || 1;
       rawPointerRef.current.x = Math.max(-1, Math.min(1, (e.clientX / w) * 2 - 1));
@@ -210,7 +214,8 @@ function StoryCameraRig({
       rawPointerRef.current.x = 0;
       rawPointerRef.current.y = 0;
     };
-    const onClick = () => {
+    const onClick = (e: PointerEvent) => {
+      if (isInsideChatPanel(e.target)) return;
       if (!calm && !reducedMotion) {
         clickNudgeRef.current = 1;
       }

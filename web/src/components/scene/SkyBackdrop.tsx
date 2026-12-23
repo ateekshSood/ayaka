@@ -87,6 +87,7 @@ export function SkyBackdrop({
   const edgeCur = useRef(ASLEEP_EDGE.clone());
   const centerCur = useRef(ASLEEP_CENTER.clone());
   const cityIntensityRef = useRef(0.78);
+  const driftTimeRef = useRef(0);
 
   const uniforms = useMemo(
     () => ({
@@ -108,7 +109,7 @@ export function SkyBackdrop({
     };
   }, []);
 
-  useFrame((state, rawDelta) => {
+  useFrame((_, rawDelta) => {
     const mat = matRef.current;
     if (!mat) return;
 
@@ -163,9 +164,12 @@ export function SkyBackdrop({
       }
     }
 
-    const effTime = reducedMotion
-      ? 0
-      : state.clock.getElapsedTime() * (calm ? 0.35 : 1.0);
+    if (reducedMotion) {
+      driftTimeRef.current = 0;
+    } else {
+      driftTimeRef.current += dt * (calm ? 0.35 : 1.0);
+    }
+    const effTime = reducedMotion ? 0 : driftTimeRef.current;
     const effPx = reducedMotion ? 0 : px;
     const effPy = reducedMotion ? 0 : py;
 
