@@ -1,0 +1,10 @@
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  // Static files only, no Worker code. Build first with `npm run build`, then `npx wrangler deploy`.
+  "name": "ayaka",
+  "compatibility_date": "2026-12-23",
+  "assets": { "directory": "./out", "not_found_handling": "404-page" },
+  "routes": [{ "pattern": "ayaka.ateekshsood.dev", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false
+}
