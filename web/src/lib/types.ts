@@ -10,6 +10,8 @@ export interface ChatMessage extends ApiMessage {
   createdAt: number;
   status: "streaming" | "done" | "error";
   error?: string;
+  /** True for local UI placeholders (e.g. stopped/cancelled notices) excluded from API history. */
+  synthetic?: boolean;
 }
 
 export type AvatarState = "asleep" | "stirring" | "awake";
@@ -50,5 +52,7 @@ export interface AyakaBackend {
     input: SendMessageInput,
     onToken: (chunk: string) => void,
     signal: AbortSignal,
+    onCalm?: (calm: boolean) => void,
+    onWaking?: () => void,
   ): Promise<void>;
 }

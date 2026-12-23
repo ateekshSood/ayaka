@@ -54,9 +54,11 @@ export function BeatOverlays({
     ? "Couldn't wake her. Tap her to try again."
     : mumble
       ? mumble
-      : avatarState === "asleep" && !calm
-        ? "tap her to wake her"
-        : null;
+      : avatarState === "stirring"
+        ? "She's a heavy sleeper. This can take about two minutes."
+        : avatarState === "asleep" && !calm
+          ? "tap her to wake her"
+          : null;
 
   useEffect(() => {
     let rafId = 0;

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ayakaBackend, MAX_CONTEXT_MESSAGES } from "@/lib/backend";
+import { ayakaBackend, MAX_CONTEXT_MESSAGES, MAX_USER_CHARS } from "@/lib/backend";
 import { shouldEnableCalmMode } from "@/lib/calm";
 import { detectBestExpression, stripEmoticons } from "@/lib/emoticons";
 import { clearChatStorage, loadChatState, saveChatState } from "@/lib/storage";
@@ -23,10 +23,28 @@ function makeId(): string {
   return `msg-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
+const SYNTHETIC_STOPPED_TEXT = "Response stopped.";
+const SYNTHETIC_CANCELLED_TEXT = "Message cancelled before sending.";
+const LEGACY_SYNTHETIC_TEXTS = new Set([
+  SYNTHETIC_STOPPED_TEXT,
+  SYNTHETIC_CANCELLED_TEXT,
+]);
+
 function toApiMessages(messages: ChatMessage[]): ApiMessage[] {
-  return messages
-    .filter((m) => m.status !== "error" && m.content.trim().length > 0)
-    .slice(-MAX_CONTEXT_MESSAGES)
+  const filtered = messages.filter((m) => {
+    if (m.status === "error" || m.synthetic) return false;
+    const trimmed = m.content.trim();
+    if (!trimmed) return false;
+    if (m.role === "assistant" && LEGACY_SYNTHETIC_TEXTS.has(trimmed)) {
+      return false;
+    }
+    return true;
+  });
+  const recent = filtered.slice(-MAX_CONTEXT_MESSAGES);
+  const firstUserIdx = recent.findIndex((m) => m.role === "user");
+  if (firstUserIdx === -1) return [];
+  return recent
+    .slice(firstUserIdx)
     .map(({ role, content }) => ({ role, content }));
 }
 
@@ -43,6 +61,7 @@ export function useAyakaChat() {
   const [lowPower, setLowPower] = useState(initial.lowPower);
   const [reducedMotion, setReducedMotion] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [isRewaking, setIsRewaking] = useState(false);
   const [hasQueuedReply, setHasQueuedReply] = useState(false);
   const [announcement, setAnnouncement] = useState("");
   const [expressionTrigger, setExpressionTrigger] =
@@ -103,15 +122,18 @@ export function useAyakaChat() {
       const controller = new AbortController();
       streamAbortRef.current = controller;
       lastTokenExprRef.current = null;
+      setIsRewaking(false);
       setIsStreaming(true);
 
       let accumulated = "";
+      let effectiveCalm = useCalm || calmRef.current;
 
       try {
         await ayakaBackend.sendMessage(
-          { messages: history, calm: useCalm },
+          { messages: history, calm: effectiveCalm },
           (chunk) => {
             if (controller.signal.aborted) return;
+            setIsRewaking(false);
             accumulated += chunk;
 
             setMessages((prev) =>
@@ -123,7 +145,7 @@ export function useAyakaChat() {
             );
 
             // Drive avatar expressions from emoticons as they appear (unless calm).
-            if (!useCalm && !calmRef.current) {
+            if (!effectiveCalm && !calmRef.current) {
               const expr = detectBestExpression(accumulated);
               if (
                 expr &&
@@ -135,6 +157,19 @@ export function useAyakaChat() {
             }
           },
           controller.signal,
+          (serverCalm) => {
+            if (controller.signal.aborted) return;
+            // Server can switch calm ON for the rest of the chat; never switch it OFF.
+            if (serverCalm) {
+              effectiveCalm = true;
+              calmRef.current = true;
+              setCalm(true);
+              setExpressionTrigger(null);
+            }
+          },
+          () => {
+            if (!controller.signal.aborted) setIsRewaking(true);
+          },
         );
 
         if (controller.signal.aborted) return;
@@ -148,28 +183,32 @@ export function useAyakaChat() {
         );
 
         // Announce finished reply to screen readers (not individual tokens).
-        const spoken = useCalm ? stripEmoticons(accumulated) : accumulated;
+        const spoken = effectiveCalm ? stripEmoticons(accumulated) : accumulated;
         const preview = spoken.replace(/\s+/g, " ").trim().slice(0, 280);
         setAnnouncement(`Ayaka replied: ${preview}`);
       } catch (err) {
+        setIsRewaking(false);
         if (controller.signal.aborted) {
           setMessages((prev) =>
             prev.map((m) =>
               m.id === assistantId
-                ? {
-                    ...m,
-                    content: accumulated || "Response stopped.",
-                    status: "done",
-                  }
+                ? accumulated
+                  ? { ...m, content: accumulated, status: "done" }
+                  : {
+                      ...m,
+                      content: SYNTHETIC_STOPPED_TEXT,
+                      status: "done",
+                      synthetic: true,
+                    }
                 : m,
             ),
           );
-          setAnnouncement("Response stopped.");
+          setAnnouncement(SYNTHETIC_STOPPED_TEXT);
           return;
         }
 
         const message =
-          err instanceof Error
+          err instanceof Error && err.name !== "AbortError"
             ? err.message
             : "Something went wrong while reaching Ayaka.";
         setMessages((prev) =>
@@ -183,6 +222,7 @@ export function useAyakaChat() {
       } finally {
         if (streamAbortRef.current === controller) {
           streamAbortRef.current = null;
+          setIsRewaking(false);
           setIsStreaming(false);
         }
       }
@@ -213,7 +253,9 @@ export function useAyakaChat() {
       .catch((err) => {
         if (controller.signal.aborted) return false;
         const message =
-          err instanceof Error ? err.message : "Could not wake Ayaka right now.";
+          err instanceof Error && err.name !== "AbortError"
+            ? err.message
+            : "Could not wake Ayaka right now.";
         setWakeError(message);
         setAvatarState("asleep");
         setAnnouncement(`Error: ${message}`);
@@ -273,7 +315,7 @@ export function useAyakaChat() {
 
   const sendMessage = useCallback(
     (rawText: string) => {
-      const text = rawText.trim();
+      const text = rawText.trim().slice(0, MAX_USER_CHARS);
       if (!text || isStreaming) return;
 
       const triggersCalm = shouldEnableCalmMode(text);
@@ -343,7 +385,12 @@ export function useAyakaChat() {
       setMessages((prev) =>
         prev.map((m) =>
           m.id === queuedId
-            ? { ...m, content: "Message cancelled before sending.", status: "done" }
+            ? {
+                ...m,
+                content: SYNTHETIC_CANCELLED_TEXT,
+                status: "done",
+                synthetic: true,
+              }
             : m,
         ),
       );
@@ -410,6 +457,7 @@ export function useAyakaChat() {
     lowPower: isClient ? lowPower : false,
     reducedMotion,
     isStreaming,
+    isRewaking,
     hasQueuedReply,
     announcement,
     expressionTrigger,

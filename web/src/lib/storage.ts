@@ -42,14 +42,19 @@ export function loadChatState(): StoredChatState {
 
     for (const item of rawMessages) {
       if (!isValidMessage(item)) continue;
+      const syntheticProp =
+        (item as { synthetic?: unknown }).synthetic === true
+          ? { synthetic: true }
+          : {};
       // Recover cleanly if a previous session closed mid-stream.
       if (item.status === "streaming") {
         if (!item.content.trim()) continue;
-        messages.push({ ...item, status: "done" });
+        messages.push({ ...item, status: "done", ...syntheticProp });
       } else {
         messages.push({
           ...item,
           status: item.status === "error" ? "error" : "done",
+          ...syntheticProp,
         });
       }
     }

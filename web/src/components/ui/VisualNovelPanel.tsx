@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import { MarkdownMessage } from "@/components/chat/MarkdownMessage";
+import { MAX_USER_CHARS } from "@/lib/backend";
 import { stripEmoticons } from "@/lib/emoticons";
 import type { AvatarState, ChatMessage } from "@/lib/types";
 import { RollLabel } from "./RollLabel";
@@ -20,6 +21,7 @@ export interface VisualNovelPanelProps {
   avatarState: AvatarState;
   calm: boolean;
   isStreaming: boolean;
+  isRewaking?: boolean;
   hasQueuedReply: boolean;
   isDesktop: boolean;
   wakeError: string | null;
@@ -41,6 +43,7 @@ export function VisualNovelPanel({
   avatarState,
   calm,
   isStreaming,
+  isRewaking = false,
   hasQueuedReply,
   isDesktop,
   wakeError,
@@ -236,9 +239,9 @@ export function VisualNovelPanel({
                 ].join(" ")}
               >
                 {wakeError
-                  ? "Couldn't wake her. Tap her to try again."
+                  ? wakeError
                   : avatarState === "stirring"
-                    ? "She's waking up…"
+                    ? "She's a heavy sleeper. This can take about two minutes."
                     : "She's asleep. Tap her to wake her."}
               </p>
 
@@ -271,7 +274,7 @@ export function VisualNovelPanel({
                   </p>
                 </div>
               ) : currentAssistant.status === "streaming" && !activeText ? (
-                <div className="flex items-center gap-1.5 py-3" aria-label="Ayaka is typing">
+                <div className="flex flex-wrap items-center gap-1.5 py-3" aria-label={isRewaking ? "Ayaka is waking back up" : "Ayaka is typing"}>
                   <span
                     aria-hidden="true"
                     className="typing-dot h-1.5 w-1.5 rounded-full bg-[#eef2f8]/80"
@@ -286,6 +289,11 @@ export function VisualNovelPanel({
                     className="typing-dot h-1.5 w-1.5 rounded-full bg-[#eef2f8]/80"
                     style={{ animationDelay: "320ms" }}
                   />
+                  {isRewaking && (
+                    <span className={`ml-1.5 text-xs ${inkMuted}`}>
+                      I dozed off. Give me about two minutes…
+                    </span>
+                  )}
                 </div>
               ) : (
                 <div
@@ -329,6 +337,7 @@ export function VisualNovelPanel({
             <textarea
               id={inputId}
               rows={1}
+              maxLength={MAX_USER_CHARS}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={handleKeyDown}

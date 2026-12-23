@@ -1,188 +1,455 @@
-import type { ApiMessage, AyakaBackend, SendMessageInput } from "./types";
+import { getTurnstileToken } from "./turnstile";
+import type { AyakaBackend, SendMessageInput } from "./types";
 
 /** Only the most recent turns are sent to the model backend. */
 export const MAX_CONTEXT_MESSAGES = 20;
+/** Server character limit for a single user message. */
+export const MAX_USER_CHARS = 4000;
 
-const WAKE_DELAY_MS = 2600;
-const TOKEN_DELAY_MS = 22;
+const WAKE_TIMEOUT_MS = 5 * 60 * 1000;
+const IDLE_REWAKE_MS = 4 * 60 * 1000;
+const REWAKE_NOTICE_DELAY_MS = 3000;
+const SESSION_RENEW_BUFFER_MS = 60 * 1000;
 
-let shouldFailNextErrorDemo = true;
+const NETWORK_ERROR = "I couldn't reach you just now. Mind trying again?";
+const HICCUP_ERROR = "I lost my train of thought there. Mind trying again?";
+const WAKE_TIMEOUT_ERROR =
+  "I'm taking way too long to wake up. Tap me again in a moment?";
+const CONFIG_ERROR = "I'm not connected properly right now. Try refreshing?";
 
-function abortError(): DOMException {
+class ApiHttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiHttpError";
+    this.status = status;
+  }
+}
+
+function makeAbortError(): DOMException {
   return new DOMException("Aborted", "AbortError");
 }
 
-function wait(ms: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.reject(abortError());
+function isAbortError(err: unknown): boolean {
+  return (
+    err instanceof Error &&
+    (err.name === "AbortError" || err.name === "TimeoutError")
+  );
+}
 
-  return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => {
+function getApiBaseUrl(): string {
+  const raw = process.env.NEXT_PUBLIC_AYAKA_API_URL?.trim();
+  if (!raw) {
+    throw new Error(CONFIG_ERROR);
+  }
+  return raw.replace(/\/+$/, "");
+}
+
+interface SharedSession {
+  promise: Promise<string>;
+  controller: AbortController;
+  waiters: number;
+}
+
+let sessionToken: string | null = null;
+let sessionExpiresAt = 0;
+let sharedSession: SharedSession | null = null;
+let lastActiveAt = 0;
+
+function invalidateSession(failedToken: string): void {
+  if (sessionToken === failedToken) {
+    sessionToken = null;
+    sessionExpiresAt = 0;
+  }
+}
+
+async function readDetailOrDefault(
+  res: Response,
+  fallback: string,
+): Promise<string> {
+  try {
+    const data: unknown = await res.json();
+    if (
+      data &&
+      typeof data === "object" &&
+      "detail" in data &&
+      typeof (data as { detail: unknown }).detail === "string"
+    ) {
+      const detail = (data as { detail: string }).detail.trim();
+      if (detail) return detail;
+    }
+  } catch {
+    // Non-JSON error body; fall back to friendly copy.
+  }
+  return fallback;
+}
+
+async function fetchNewSession(signal: AbortSignal): Promise<string> {
+  const baseUrl = getApiBaseUrl();
+  const turnstileToken = await getTurnstileToken(signal);
+  if (signal.aborted) throw makeAbortError();
+
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}/session`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ turnstile_token: turnstileToken }),
+      signal,
+    });
+  } catch (err) {
+    if (signal.aborted) throw makeAbortError();
+    if (isAbortError(err)) throw new Error(NETWORK_ERROR);
+    throw new Error(NETWORK_ERROR);
+  }
+
+  if (!res.ok) {
+    const detail = await readDetailOrDefault(res, NETWORK_ERROR);
+    throw new ApiHttpError(res.status, detail);
+  }
+
+  let data: unknown;
+  try {
+    data = await res.json();
+  } catch {
+    throw new Error(HICCUP_ERROR);
+  }
+
+  const token =
+    data && typeof data === "object" && "token" in data
+      ? (data as { token: unknown }).token
+      : null;
+  const expiresIn =
+    data && typeof data === "object" && "expires_in" in data
+      ? (data as { expires_in: unknown }).expires_in
+      : null;
+
+  if (typeof token !== "string" || !token) {
+    throw new Error(HICCUP_ERROR);
+  }
+
+  const ttlSeconds =
+    typeof expiresIn === "number" && Number.isFinite(expiresIn) && expiresIn > 0
+      ? expiresIn
+      : 3600;
+
+  sessionToken = token;
+  sessionExpiresAt = Date.now() + ttlSeconds * 1000;
+  return token;
+}
+
+/**
+ * Returns a valid in-memory pass, renewing it shortly before expiry and sharing
+ * one in-flight request across simultaneous callers. Each caller's AbortSignal
+ * only cancels its own wait (and aborts the shared fetch if no waiters remain).
+ */
+async function getSessionToken(signal: AbortSignal): Promise<string> {
+  if (signal.aborted) throw makeAbortError();
+
+  if (sessionToken && Date.now() < sessionExpiresAt - SESSION_RENEW_BUFFER_MS) {
+    return sessionToken;
+  }
+
+  if (!sharedSession) {
+    const controller = new AbortController();
+    const entry: SharedSession = {
+      controller,
+      waiters: 0,
+      promise: fetchNewSession(controller.signal).finally(() => {
+        if (sharedSession === entry) sharedSession = null;
+      }),
+    };
+    sharedSession = entry;
+  }
+
+  const entry = sharedSession;
+  entry.waiters += 1;
+
+  return new Promise<string>((resolve, reject) => {
+    let released = false;
+    const releaseWaiter = () => {
+      if (released) return;
+      released = true;
       signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-
-    const onAbort = () => {
-      window.clearTimeout(timer);
-      reject(abortError());
+      entry.waiters = Math.max(0, entry.waiters - 1);
+      if (entry.waiters === 0 && sharedSession === entry) {
+        sharedSession = null;
+        entry.controller.abort();
+      }
     };
 
+    const onAbort = () => {
+      releaseWaiter();
+      reject(makeAbortError());
+    };
     signal.addEventListener("abort", onAbort, { once: true });
+
+    entry.promise.then(
+      (token) => {
+        const wasAborted = signal.aborted;
+        releaseWaiter();
+        if (wasAborted) reject(makeAbortError());
+        else resolve(token);
+      },
+      (err) => {
+        const wasAborted = signal.aborted;
+        releaseWaiter();
+        reject(wasAborted ? makeAbortError() : err);
+      },
+    );
   });
 }
 
-function pickMockReply(messages: ApiMessage[], calm: boolean): string {
-  // Collect consecutive trailing user messages (e.g. when more than one arrived while waking).
-  const trailingUser: string[] = [];
-  for (let i = messages.length - 1; i >= 0 && messages[i].role === "user"; i -= 1) {
-    trailingUser.unshift(messages[i].content);
-  }
-  const combined = trailingUser.join(" ").toLowerCase();
-  const last = (messages[messages.length - 1]?.content ?? "").toLowerCase();
+async function postAuthed(
+  path: string,
+  body: unknown,
+  signal: AbortSignal,
+): Promise<Response> {
+  const baseUrl = getApiBaseUrl();
+  let token = await getSessionToken(signal);
 
-  if (calm) {
-    if (combined.includes("sleep") || combined.includes("tired") || combined.includes("exhausted")) {
-      return [
-        "That sounds really heavy to carry right now. You don't have to figure everything out tonight ^_^",
-        "",
-        "If you'd like, we can take it one small step at a time, or you can just talk through whatever is sitting on your chest. I'm listening :3",
-      ].join("\n");
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (signal.aborted) throw makeAbortError();
+
+    let res: Response;
+    try {
+      res = await fetch(`${baseUrl}${path}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (err) {
+      if (signal.aborted) throw makeAbortError();
+      if (isAbortError(err)) throw new Error(NETWORK_ERROR);
+      throw new Error(NETWORK_ERROR);
     }
-    return [
-      "I hear you. Thank you for telling me instead of holding it all inside ^_^",
-      "",
-      "I'm right here with you. Take a slow breath if you want, and tell me what's weighing on you most right now — we don't have to rush anything.",
-    ].join("\n");
+
+    if (res.status === 401 && attempt === 0) {
+      invalidateSession(token);
+      token = await getSessionToken(signal);
+      continue;
+    }
+
+    if (!res.ok) {
+      const detail = await readDetailOrDefault(
+        res,
+        res.status === 401
+          ? "Your visit timed out. Refresh the page to keep talking."
+          : HICCUP_ERROR,
+      );
+      throw new ApiHttpError(res.status, detail);
+    }
+
+    return res;
   }
 
-  if (trailingUser.length > 1) {
-    const joined = trailingUser.map((m) => `"${m.trim()}"`).join(" and ");
-    return `Okay, I'm awake now! I caught both of your messages — ${joined} ^_^ Pull up a chair, what should we dive into first? :3`;
-  }
-
-  // Dedicated mock triggers so every expression & layout state can be tested easily.
-  if (last.includes("sad") || last.includes("cry") || last.includes("spilled") || last.includes("lost")) {
-    return "Oh nooo, my heart just dropped for you T_T Come sit under the desk lamp for a second, okay? We'll patch things up together ^_^";
-  }
-  if (last.includes("laugh") || last.includes("joke") || last.includes("funny") || last.includes("hilarious")) {
-    return "STOP I literally almost knocked my mug over XD That was way too good — you actually caught me completely off guard ^_^ :3";
-  }
-  if (last.includes("wink") || last.includes("secret") || last.includes("smooth")) {
-    return "Ooh, keeping late-night secrets now? Don't worry, my lips are sealed ;) Well... unless snacks are involved :3";
-  }
-  if (last.includes("blush") || last.includes("fluster") || last.includes("cute") || last.includes("compliment")) {
-    return "H-hey, don't just say that out of nowhere >_< My desk lamp is already warm enough, you know! ^_^";
-  }
-  if (last.includes("surprise") || last.includes("shock") || last.includes("whoa") || last.includes("plot twist")) {
-    return "Wait — seriously?! o_o Okay, drop everything, I need the entire backstory right this second!";
-  }
-  if (last.includes("sleepy") || last.includes("nap") || last.includes("yawn") || last.includes("tired")) {
-    return "Mm, late-night brain fog is so real -_- Even the dust motes look like they're drifting off... maybe grab some water and stretch? uwu";
-  }
-  if (last.includes("think") || last.includes("hmm") || last.includes("unsure") || last.includes("maybe")) {
-    return "Hmm :/ that's actually a tricky one. Let's list the pros and cons side by side before picking a lane, yeah?";
-  }
-  if (last.includes("excited") || last.includes("yay") || last.includes("awesome") || last.includes("finished")) {
-    return "YESS you actually pulled it off :D I knew you had it in you! Treat yourself to something cozy tonight ^_^";
-  }
-  if (last.includes("uwu") || last.includes("cozy") || last.includes("blanket") || last.includes("tea")) {
-    return "Warm tea, dim amber lamp, and rain tapping on the window — peak cozy hours uwu :3";
-  }
-  if (last.includes("smug") || last.includes("cat") || last.includes("clever")) {
-    return "Heh, I mean, I *did* call it from the very start :3";
-  }
-  if (last.includes("code") || last.includes("function") || last.includes("snippet") || last.includes("typescript")) {
-    return [
-      "Here's a tiny helper you can drop right in ^_^ Notice how the emoticons *inside* the code block won't mess with my face:",
-      "",
-      "```ts",
-      "export function clamp(value: number, min: number, max: number) {",
-      "  // XD T_T >_< inside code should be ignored!",
-      "  return Math.min(Math.max(value, min), max);",
-      "}",
-      "```",
-      "",
-      "Also check https://example.com/notes:/test if you want a neat reference :3",
-    ].join("\n");
-  }
-  if (last.includes("long") || last.includes("story") || last.includes("explain") || last.includes("homework")) {
-    return [
-      "Okay, pull up a chair — here's the cozy late-night breakdown :3",
-      "",
-      "### Step 1: Break the monster into tiny pieces",
-      "When a problem looks huge at 1 AM, it's usually just **four small problems** wearing a trench coat. Pick the easiest one first just to get momentum rolling.",
-      "",
-      "### Step 2: Set a 20-minute timer",
-      "- Close the tabs you don't need right now",
-      "- Write a messy first version before polishing",
-      "- Take a quick sip of water when the timer rings",
-      "",
-      "### Step 3: Check the edge cases",
-      "1. Empty or missing input",
-      "2. Unexpected formatting or long lines",
-      "3. Resetting state cleanly when someone starts over",
-      "",
-      "> Small steady progress beats staring at a blank screen every single time.",
-      "",
-      "I'm keeping watch over the desk lamp while you tackle it ^_^",
-    ].join("\n");
-  }
-  if (last.includes("expressions") || last.includes("faces") || last.includes("demo")) {
-    return "Try typing keywords like `laugh`, `wink`, `blush`, `sad`, `surprise`, `sleepy`, `think`, `excited`, `uwu`, `smug`, `code`, or `long` — or `simulate error` to test retry :3 ^_^";
-  }
-  if (last.includes("hi") || last.includes("hello") || last.includes("hey") || last.includes("wake")) {
-    return "Hey! Good to see you stop by the desk tonight ^_^ How's your evening going? :3";
-  }
-
-  return [
-    "Ooh, tell me more about that ^_^ I just poured myself a mug and I'm all ears :3",
-    "",
-    "(Tip: send `code`, `long`, `laugh`, `wink`, `blush`, `sad`, `surprise`, `sleepy`, `think`, `uwu`, or `simulate error` to try different states!)",
-  ].join("\n");
+  throw new Error(HICCUP_ERROR);
 }
 
-function splitIntoChunks(text: string): string[] {
-  // Stream ~3-6 characters per tick so typing feels lively without hammering renders.
-  return text.match(/.{1,5}|\n/g) ?? [text];
+function createDeadlineSignal(
+  outer: AbortSignal,
+  timeoutMs: number,
+): { signal: AbortSignal; didTimeout: () => boolean; cleanup: () => void } {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onOuterAbort = () => controller.abort();
+  if (outer.aborted) {
+    controller.abort();
+  } else {
+    outer.addEventListener("abort", onOuterAbort, { once: true });
+  }
+
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      window.clearTimeout(timer);
+      outer.removeEventListener("abort", onOuterAbort);
+    },
+  };
 }
 
-const mockBackend: AyakaBackend = {
+async function wakeLoop(outerSignal: AbortSignal): Promise<void> {
+  if (outerSignal.aborted) throw makeAbortError();
+
+  const deadline = createDeadlineSignal(outerSignal, WAKE_TIMEOUT_MS);
+  try {
+    while (true) {
+      if (outerSignal.aborted) throw makeAbortError();
+      if (deadline.didTimeout()) throw new Error(WAKE_TIMEOUT_ERROR);
+
+      const res = await postAuthed("/wake", {}, deadline.signal);
+      let data: unknown;
+      try {
+        data = await res.json();
+      } catch {
+        throw new Error(HICCUP_ERROR);
+      }
+
+      if (
+        !data ||
+        typeof data !== "object" ||
+        typeof (data as { ready?: unknown }).ready !== "boolean"
+      ) {
+        throw new Error(HICCUP_ERROR);
+      }
+
+      if ((data as { ready: boolean }).ready) {
+        lastActiveAt = Date.now();
+        return;
+      }
+      // Server returned { ready: false } after its ~20s wait; poll again immediately.
+    }
+  } catch (err) {
+    if (outerSignal.aborted) throw makeAbortError();
+    if (deadline.didTimeout()) throw new Error(WAKE_TIMEOUT_ERROR);
+    if (isAbortError(err)) throw new Error(NETWORK_ERROR);
+    throw err instanceof Error ? err : new Error(NETWORK_ERROR);
+  } finally {
+    deadline.cleanup();
+  }
+}
+
+const realBackend: AyakaBackend = {
   async wake(signal: AbortSignal): Promise<void> {
-    await wait(WAKE_DELAY_MS, signal);
+    await wakeLoop(signal);
   },
 
   async sendMessage(
     input: SendMessageInput,
     onToken: (chunk: string) => void,
     signal: AbortSignal,
+    onCalm?: (calm: boolean) => void,
+    onWaking?: () => void,
   ): Promise<void> {
-    // Slice to the last ~20 turns to mirror the real API contract.
-    const trimmedMessages = input.messages.slice(-MAX_CONTEXT_MESSAGES);
-    const lastText = (trimmedMessages[trimmedMessages.length - 1]?.content ?? "").toLowerCase();
+    if (signal.aborted) throw makeAbortError();
 
-    await wait(320, signal);
-
-    if (lastText.includes("simulate error") && shouldFailNextErrorDemo) {
-      shouldFailNextErrorDemo = false;
-      throw new Error("Connection hiccup while waiting for Ayaka. Please retry.");
+    // Ensure the GPU is awake if more than 4 minutes passed since last wake/reply.
+    if (lastActiveAt === 0 || Date.now() - lastActiveAt > IDLE_REWAKE_MS) {
+      let noticeTimer = 0;
+      if (onWaking) {
+        noticeTimer = window.setTimeout(() => {
+          if (!signal.aborted) onWaking();
+        }, REWAKE_NOTICE_DELAY_MS);
+      }
+      try {
+        await wakeLoop(signal);
+      } finally {
+        if (noticeTimer) window.clearTimeout(noticeTimer);
+      }
     }
 
-    // Re-arm the error demo for future separate error tests after a retry succeeds.
-    if (lastText.includes("simulate error")) {
-      shouldFailNextErrorDemo = true;
+    const trimmed = input.messages.slice(-MAX_CONTEXT_MESSAGES);
+    const res = await postAuthed(
+      "/chat",
+      { messages: trimmed, calm: input.calm },
+      signal,
+    );
+
+    if (!res.body) {
+      throw new Error(HICCUP_ERROR);
     }
 
-    const fullReply = pickMockReply(trimmedMessages, input.calm);
-    const chunks = splitIntoChunks(fullReply);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let sawDone = false;
 
-    for (const chunk of chunks) {
-      await wait(TOKEN_DELAY_MS, signal);
-      onToken(chunk);
+    const onAbort = () => {
+      void reader.cancel().catch(() => {});
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    const processLine = (rawLine: string) => {
+      const line = rawLine.trim();
+      if (!line) return;
+
+      let obj: unknown;
+      try {
+        obj = JSON.parse(line);
+      } catch {
+        throw new Error(HICCUP_ERROR);
+      }
+
+      if (!obj || typeof obj !== "object") {
+        throw new Error(HICCUP_ERROR);
+      }
+
+      const ev = obj as Record<string, unknown>;
+      if (typeof ev.error === "string") {
+        throw new Error(ev.error.trim() || HICCUP_ERROR);
+      }
+      if (typeof ev.calm === "boolean") {
+        onCalm?.(ev.calm);
+      }
+      if (typeof ev.text === "string" && ev.text.length > 0) {
+        onToken(ev.text);
+      }
+      if (ev.done === true) {
+        sawDone = true;
+        lastActiveAt = Date.now();
+      }
+    };
+
+    try {
+      while (!sawDone) {
+        if (signal.aborted) throw makeAbortError();
+
+        let result: ReadableStreamReadResult<Uint8Array>;
+        try {
+          result = await reader.read();
+        } catch (err) {
+          if (signal.aborted) throw makeAbortError();
+          if (isAbortError(err)) throw new Error(NETWORK_ERROR);
+          throw new Error(NETWORK_ERROR);
+        }
+
+        if (result.done) {
+          buffer += decoder.decode();
+          if (buffer.trim()) {
+            processLine(buffer);
+          }
+          break;
+        }
+
+        buffer += decoder.decode(result.value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          processLine(line);
+          if (sawDone) break;
+        }
+      }
+
+      if (!sawDone) {
+        throw new Error(HICCUP_ERROR);
+      }
+    } catch (err) {
+      if (signal.aborted) throw makeAbortError();
+      if (isAbortError(err)) throw new Error(NETWORK_ERROR);
+      throw err instanceof Error ? err : new Error(NETWORK_ERROR);
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+      if (!sawDone) {
+        void reader.cancel().catch(() => {});
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // Lock may already be released
+      }
     }
   },
 };
 
-/**
- * Swap this single export with the real FastAPI-on-Modal implementation
- * when the backend is ready. No UI components need to change.
- */
-export const ayakaBackend: AyakaBackend = mockBackend;
+export const ayakaBackend: AyakaBackend = realBackend;

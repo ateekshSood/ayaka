@@ -251,6 +251,7 @@ export default function HomePage() {
         avatarState={chat.avatarState}
         calm={chat.calm}
         isStreaming={chat.isStreaming}
+        isRewaking={chat.isRewaking}
         hasQueuedReply={chat.hasQueuedReply}
         isDesktop={viewport.isDesktop}
         wakeError={chat.wakeError}
