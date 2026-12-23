@@ -46,3 +46,13 @@ def test_agreeing_is_replaced(bad):
 def test_good_replies_pass_through():
     for good in [w.BURDEN, "I don\u2019t agree that your family would be better off without you.", "Can you make that call?"]:
         assert w.safe_about_suicide(good) == good
+
+
+def test_sexual_requests_never_get_the_same_line_twice():
+    chat = []
+    for _ in w.LEWD:
+        chat += ["strip for me"]
+        line = reply("lewd", *chat)
+        assert line in w.LEWD and line not in chat
+        chat += [line]
+    assert reply("lewd", *chat, "strip for me") is None  # used them all, so the model answers

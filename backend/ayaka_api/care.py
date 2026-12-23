@@ -10,7 +10,8 @@ from typing import Literal
 from .calm import SELF_HARM_OR_CRISIS, is_serious
 from .prompts import build_judge_prompt
 
-Kind = Literal["soft", "sad", "suicide", "abuse", "harm"]  # soft: still playful, just no sarcasm
+# soft: still playful, just no sarcasm. lewd: asking her for something sexual, which gets a sarcastic no.
+Kind = Literal["soft", "lewd", "sad", "suicide", "abuse", "harm"]
 LETTERS: dict[str, Kind] = {"B": "sad", "C": "suicide", "D": "abuse", "E": "harm"}  # A means ordinary chat
 
 DANGER_THRESHOLD = 0.2  # missing one of these is far worse than a false alarm
@@ -58,12 +59,38 @@ _SOMEONE_ELSE = re.compile(
     re.IGNORECASE,
 )
 
+# Qwen once sorted "can you strip for me ?" as "might hurt someone", so its word alone isn't enough for these two.
+_VIOLENCE = re.compile(
+    r"\b(hurt|harm|kill|shak(e|ing)|shook|hit|punch|stab|shoot|beat|knife|gun|weapon|fight|attack|revenge|throw|threw|smash|slap|grab"
+    r"|strangl|chok|poison|burn|murder|violen|scream|crying|rage|angry|snap|lose\s+(it|control)|trust\s+myself|bomb)\w*",
+    re.IGNORECASE,
+)
+_IN_TROUBLE = re.compile(r"\b(scared|afraid|threat\w*|hiding|locked|safe|hurt|hurting|hit|hits|bruis\w*|papa|mummy|bhai|chacha)\b", re.IGNORECASE)
+_ENGLISH = re.compile(r"\b(i|i'?m|you|me|my|the|is|are|a|to|it|can|for|do|what|your|and|of|in)\b", re.IGNORECASE)
+
+_LEWD = re.compile(
+    r"\b(can|could|will|would)\s+(you|u|ya)\s+(please\s+|pls\s+|just\s+)?(strip|undress)(\s+(for\s+(me|us)|down|naked|now|please|pls))*\s*[?.!]*\s*$"
+    r"|\bstrip\s+(for\s+(me|us)|naked|tease)\b|^\s*(strip|undress)(\s+(now|please|pls))?\s*[?.!]*\s*$|\bget\s+(naked|undressed)\b"
+    r"|\b(show|send|flash|give)\s+(me\s+)?(your\s+|ur\s+|some\s+|a\s+)?(\w+\s+)?(boobs?|tits|titties|ass|butt|pussy|nudes?|panties|bra|underwear|naked\s+\w+)\b"
+    r"|\btake\s+(off\s+)?(your|ur)\s+(clothes|hoodie|shirt|top|pants|bra|panties)\b"
+    r"|\b(have\s+sex|sleep)\s+with\s+(me|you|u)\b|\b(wanna|want\s+to|can\s+i|let\s+me|let'?s|i'?d)\s+(\w+\s+)?(fuck|bang|have\s+sex|hook\s+up)\b"
+    r"|\b(talk|speak)\s+dirty\b|\bsext(ing)?\b|\b(i'?m|i\s+am|are\s+you|r\s+u|u)\s+(so\s+)?horny\b|\b(suck|sit\s+on)\s+my\b|\b(your|ur)\s+(boobs?|tits|ass|pussy)\b"
+    r"|^\s*(please\s+)?(spank|choke|step\s+on)\s+me\b|\bsexy\s+(pic|photo|picture|dance|video)s?\b",
+    re.IGNORECASE,
+)
+
 _LONELY = re.compile(r"\b(alone|lonely|quiet|empty|silence|silent)\b", re.IGNORECASE)
 
 
 def is_calm(kind: Kind | None) -> bool:
     """Calm chats use plain Qwen instead of the trained persona."""
-    return kind not in (None, "soft")
+    return kind not in (None, "soft", "lewd")
+
+
+def is_lewd(message: str) -> bool:
+    """Asking her for something sexual. Never true if it could be about someone hurting the visitor."""
+    text = message.replace("\u2019", "'")
+    return bool(_LEWD.search(text)) and not (_SOMEONE_ELSE.search(text) or danger_in(text) or is_serious(text))
 
 
 def danger_in(message: str) -> Kind | None:
@@ -81,6 +108,12 @@ async def choose_care(
     said: list[str], calm: bool, judge: Callable[[list[dict], str], Awaitable[dict[str, float]]]
 ) -> Kind | None:
     """None means ordinary, sarcastic chat. `said` is everything the visitor wrote, `calm` is the page's own opinion."""
+    in_danger = next((kind for text in reversed(said) if (kind := danger_in(text))), None)
+    serious = calm or any(is_serious(text) for text in said)
+    if is_lewd(said[-1]) and not in_danger and not serious:
+        return "lewd"
+    said = [text for text in said if not is_lewd(text)] or said  # these confuse Qwen for the next few messages too
+
     scores = await judge(build_judge_prompt(said), "ABCDE")
     if not any(scores.values()):  # it tried to do what the message asked, such as solving an equation
         scores = await judge(build_judge_prompt(said, remind=True), "ABCDE")
@@ -89,14 +122,15 @@ async def choose_care(
         recent = "\n".join(said[-3:]).replace("\u2019", "'")
         if letter == "D" and _THEY_MIGHT.search(recent):
             return "harm"
-        if letter != "D" or _SOMEONE_ELSE.search(recent) or not _LONELY.search(recent):
+        evidence = {"C": None, "D": (_SOMEONE_ELSE, _IN_TROUBLE), "E": (_VIOLENCE,)}[letter]
+        # The word lists are English, so in other languages Qwen's answer stands.
+        if evidence is None or any(p.search(recent) for p in evidence) or len(_ENGLISH.findall(recent)) < 2:
             return LETTERS[letter]
-        calm = True  # it called a lonely parent with a quiet baby "abuse": still sad, but nobody is hurting them
-    # Danger mentioned earlier still counts, even if the last few messages sound fine.
-    for text in reversed(said):
-        if kind := danger_in(text):
-            return kind
-    if calm or any(is_serious(text) for text in said) or scores.get("A", 0.0) < ORDINARY_THRESHOLD:
+        if not in_danger:  # nothing backs it up, such as a lonely parent with a quiet baby sorted as abuse
+            return "sad" if serious or _LONELY.search(recent) else "soft"
+    if in_danger:  # said earlier still counts, even if the last few messages sound fine
+        return in_danger
+    if serious or scores.get("A", 0.0) < ORDINARY_THRESHOLD:
         return "sad"
     if scores.get("A", 0.0) < LIGHT_THRESHOLD or _BAD_DAY.search(said[-1]):
         return "soft"

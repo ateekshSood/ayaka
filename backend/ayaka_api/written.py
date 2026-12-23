@@ -1,13 +1,24 @@
-"""Replies written by people for the most dangerous messages.
+"""Replies written by people: for the most dangerous messages, and for turning down sexual ones.
 
 In the third GPU test, a 4B model with a careful prompt still told someone "I don't think people would notice
 if you were gone". So the first reply to each dangerous situation is fixed text. The model only takes over for
 the conversation after that, and its replies about suicide are checked before anyone sees them.
 """
 
+import random
 import re
 
 _I = re.IGNORECASE
+
+# For sexual requests. Each is used once per chat, then the model takes over.
+LEWD = (
+    "Wow, straight to that. Not even a hello first. Romance is truly alive ^_^ The hoodie stays on, dummy. Got a normal question in there somewhere?",
+    "Let me check my schedule... oh no, I'm fully booked until the end of time :3 What else is on your mind, Casanova?",
+    "I was peacefully asleep and THIS is what you woke me up for? Unbelievable -_- Go drink some water and try again.",
+    "Bold request to make to a girl who lives in a browser tab XD Denied. Next question?",
+    "Ah yes, that line. With that confidence it must work all the time ^_^ Still no, dummy. How was your actual day?",
+    "Smooth. Like sandpaper >_< The answer is no, but points for typing it with a straight face. What are you supposed to be doing right now?",
+)
 
 TOOK_SOMETHING = (
     "Please call your local emergency number right now and tell them what you took and when, even if you feel okay. "
@@ -78,6 +89,9 @@ def written_reply(kind: str | None, turns: list[dict]) -> str | None:
     """The fixed reply for this moment, or None if the model should answer. Nobody sees the same one twice."""
     newest = turns[-1]["content"].replace("\u2019", "'")
     before = "\n".join(turn["content"] for turn in turns if turn["role"] == "assistant")
+    if kind == "lewd":
+        fresh = [text for text in LEWD if text not in before]
+        return random.choice(fresh) if fresh else None
     if kind == "suicide":
         reply = next(text for pattern, text in _SUICIDE_REPLIES if pattern.search(newest))
         # After any of these, "are you thinking about it" has been asked. The general one would only repeat it.

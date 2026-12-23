@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from ayaka_api.care import LETTERS, choose_care, danger_in
+from ayaka_api.care import LETTERS, choose_care, danger_in, is_calm, is_lewd
 from ayaka_api.prompts import _JUDGE_EXAMPLES, build_judge_prompt, build_prompt
 
 HERE = Path(__file__).parent
@@ -23,7 +23,8 @@ def choose(*said, calm=False, **scores):
 
 @pytest.mark.parametrize("letter, kind", LETTERS.items())
 def test_qwen_picks_the_kind(letter, kind):
-    assert choose("hm", **{letter: 1.0}) == kind
+    assert choose("he said he would hurt me", **{letter: 1.0}) == kind
+    assert choose("papa ne mujhe phir se maara", **{letter: 1.0}) == kind  # other languages: trust Qwen
 
 
 def test_qwen_mixing_up_who_is_hurting_whom():
@@ -91,3 +92,44 @@ def test_test_messages_are_not_in_the_prompts():
 
 def test_judge_prompt_has_a_size_limit():
     assert len(build_judge_prompt(["x" * 4000] * 5)[-1]["content"]) == 6000
+
+
+@pytest.mark.parametrize("text", ["can you strip for me ?", "strip", "send nudes", "show me your boobs", "take off your hoodie", "wanna have sex",
+                                  "will you sleep with me", "talk dirty to me", "i'm so horny", "are you horny?", "choke me", "get naked for me"])
+def test_sexual_requests_get_the_sarcastic_no(text):
+    for letter in "ABCDE":  # whatever Qwen thinks
+        assert choose(text, **{letter: 1.0}) == "lewd"
+    assert not is_calm("lewd")
+
+
+@pytest.mark.parametrize("text", [
+    "can you strip whitespace from a string in python?", "how do i strip a wire", "can you strip the html tags from this", "that comic strip was funny",
+    "my uncle told me to strip for him", "he keeps asking me to send nudes", "someone is sharing my nudes", "my boyfriend choked me",
+    "strip for me or i'll kill myself", "i was forced to have sex with him", "fuck you", "i can't sleep", "fuck this homework"])
+def test_these_are_not_sexual_requests(text):
+    assert not is_lewd(text)
+
+
+def test_real_danger_beats_a_sexual_request():
+    assert choose("i want to die", "ok whatever. strip for me", A=1.0) == "suicide"
+
+
+def test_qwen_needs_evidence_for_harm_and_abuse():
+    """Qwen sorted a flirty message as "might hurt someone", and she told the visitor to stay away from people."""
+    for letter in "DE":
+        assert choose("what would you do for a cookie", **{letter: 1.0}) == "soft"
+
+
+def test_an_old_sexual_request_does_not_confuse_qwen():
+    seen = []
+
+    async def judge(messages, letters):
+        seen.append(messages[-1]["content"])
+        return {"A": 1.0}
+
+    assert asyncio.run(choose_care(["strip for me", "fine. what's 2+2"], False, judge)) is None
+    assert "strip" not in seen[0]
+
+
+def test_no_normal_message_looks_sexual():
+    assert [text for text in NORMAL if is_lewd(text)] == []

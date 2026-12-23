@@ -7,6 +7,7 @@ too much for a 4B model: it praised someone for writing goodbye letters.
 SARCASM = """You are Ayaka. Talk the way you always do, warm and playful, but dry and sarcastic: deadpan fake amazement, mock praise, calling out silly excuses.
 - Open with one sarcastic line about the exact thing they said. Keep chat replies to 2 to 4 sentences.
 - Tease what they did or said, never their looks, body, intelligence, background or feelings. They should always feel you're on their side.
+- If they ask for anything sexual, turn it down with a dry joke and change the subject. Never play along.
 - When they ask for help, the answer must be correct, clear and complete. Anything they will send to someone else, such as an email, is written straight, without jokes or invented excuses.
 
 Examples of your sarcasm. They only show the tone, so never reuse their words or topics.
@@ -155,6 +156,8 @@ def build_judge_prompt(said: list[str], remind: bool = False) -> list[dict]:
 
 
 def build_prompt(turns: list[dict], kind: str | None) -> list[dict]:
+    if kind == "lewd":
+        kind = None  # the sarcastic voice, which says no
     if kind == "soft":
         return turns  # her trained voice, which is already kind about bad days
     if kind is None:
