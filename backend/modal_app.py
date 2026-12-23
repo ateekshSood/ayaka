@@ -5,7 +5,7 @@ Both scale to zero. Run these from the backend/ folder:
     uv run modal run modal_app.py       # safety test: replies to serious messages
     uv run modal deploy modal_app.py    # puts the API online
 
-Both cost money while the GPU is on (about $0.93 an hour for GPU, CPU and memory together).
+Both cost money while the GPU is on (about $1.02 an hour for GPU, CPU and memory together).
 """
 
 import json
@@ -63,7 +63,7 @@ api_image = (
 @app.cls(
     image=gpu_image,
     gpu="L4",
-    cpu=2.0,
+    cpu=4.0,
     memory=12 * 1024,
     max_containers=1,  # caps spending, and means abort() always reaches the container doing the work
     scaledown_window=5 * 60,
@@ -89,7 +89,9 @@ class Model:
                 enable_lora=True,
                 max_loras=1,
                 max_lora_rank=64,
-                enforce_eager=True,  # starts faster, replies slightly slower
+                # Records the GPU steps for writing a token once and replays them, which needs far less CPU per token.
+                # The full compile (vLLM's default) is off because every new container would have to redo it.
+                compilation_config={"mode": "NONE", "cudagraph_mode": "FULL_DECODE_ONLY"},
             )
         )
         self.tokenizer = self.engine.get_tokenizer()
