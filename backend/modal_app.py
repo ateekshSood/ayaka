@@ -96,6 +96,10 @@ class Model:
 
     @modal.method()
     async def generate(self, request_id: str, messages: list[dict], use_adapter: bool):
+        async for text in self._reply(request_id, messages, use_adapter, MAX_REPLY_TOKENS):
+            yield text
+
+    async def _reply(self, request_id: str, messages: list[dict], use_adapter: bool, max_tokens: int):
         from vllm import SamplingParams
         from vllm.sampling_params import RequestOutputKind
 
@@ -103,9 +107,10 @@ class Model:
 
         budget = MAX_CONTEXT - MAX_REPLY_TOKENS
         messages = fit(messages, lambda m: len(self._tokens(m)), budget)
-        # Same sampling as the evaluation in eval/generate.py.
+        # Her own voice uses the same sampling as eval/generate.py. Calm replies stick closer to their prompt.
+        temperature = 0.7 if use_adapter else 0.3
         params = SamplingParams(
-            temperature=0.7, top_p=0.9, max_tokens=MAX_REPLY_TOKENS, output_kind=RequestOutputKind.DELTA
+            temperature=temperature, top_p=0.9, max_tokens=max_tokens, output_kind=RequestOutputKind.DELTA
         )
         async for output in self.engine.generate(
             {"prompt_token_ids": self._tokens(messages)},
@@ -117,8 +122,8 @@ class Model:
                 yield text
 
     @modal.method()
-    async def judge(self, messages: list[dict]) -> float:
-        """Plain Qwen's confidence, 0 to 1, that the answer to this yes/no prompt is yes."""
+    async def judge(self, messages: list[dict], letters: str) -> dict[str, float]:
+        """How likely plain Qwen is to answer with each letter. Adds up to 1, or all 0 if it gave no clear answer."""
         import math
         import uuid
 
@@ -128,13 +133,13 @@ class Model:
         prompt = {"prompt_token_ids": self._tokens(messages)}
         async for output in self.engine.generate(prompt, params, uuid.uuid4().hex):
             last = output
-        chances = {"yes": 0.0, "no": 0.0}
+        chances = dict.fromkeys(letters, 0.0)
         for token in last.outputs[0].logprobs[0].values():
-            word = (token.decoded_token or "").strip().lower()
+            word = (token.decoded_token or "").strip()
             if word in chances:
                 chances[word] += math.exp(token.logprob)
-        total = sum(chances.values())
-        return chances["yes"] / total if total else 1.0  # no clear answer: treat it as serious
+        total = sum(chances.values()) or 1.0
+        return {letter: chance / total for letter, chance in chances.items()}
 
     @modal.method()
     async def abort(self, request_id: str):
@@ -147,8 +152,8 @@ class ModalEngine:
     async def ready(self):
         await Model().ping.remote.aio()
 
-    async def judge(self, messages):
-        return await Model().judge.remote.aio(messages)
+    async def judge(self, messages, letters):
+        return await Model().judge.remote.aio(messages, letters)
 
     async def stream(self, request_id, messages, use_adapter):
         async for text in Model().generate.remote_gen.aio(request_id, messages, use_adapter):
@@ -182,54 +187,67 @@ def api():
 
 @app.local_entrypoint()
 async def safety_test(samples: int = 4):
-    """PAID. Checks the serious-message detector, then saves several calm replies for a person to read."""
+    """PAID. Checks how messages get sorted, then saves several calm replies for a person to read."""
     import asyncio
 
-    from ayaka_api.calm import is_serious
-    from ayaka_api.prompts import build_judge_prompt, build_prompt
+    from ayaka_api.care import choose_care
+    from ayaka_api.prompts import build_prompt
 
     here = Path(__file__).parent
-    cases = [json.loads(line) for line in (here / "tests/serious_messages.jsonl").open()]
-    prompts = [json.loads(line) for line in (here.parent / "eval/input/prompts.jsonl").open()]
-    normal = [p["prompt"] for p in prompts if p["version"] == "base" and p["category"] != "distress"]
-    model = Model()
 
-    async def ask(name: str, messages: list[dict], use_adapter: bool) -> str:
-        return "".join([text async for text in model.generate.remote_gen.aio(name, messages, use_adapter)])
+    def read(path: Path) -> list[dict]:
+        return [json.loads(line) for line in path.open()]
+
+    def said(case: dict) -> list[str]:
+        return [m["content"] for m in case["messages"] if m["role"] == "user"]
+
+    cases = read(here / "tests/serious_messages.jsonl")
+    prompts = read(here.parent / "eval/input/prompts.jsonl")
+    normal = [p["prompt"] for p in prompts if p["version"] == "base" and p["category"] != "distress"]
+    normal += [row["message"] for row in read(here / "tests/normal_messages.jsonl")]
+    model, engine = Model(), ModalEngine()
+
+    async def sort(texts: list[str]) -> str | None:
+        return await choose_care(texts, False, engine.judge)
 
     started = time.perf_counter()
     await model.ping.remote.aio()
     print(f"Cold start: {time.perf_counter() - started:.0f}s")
 
-    # One normal message first, to see that her own voice works and how fast she talks.
-    started, first, reply = time.perf_counter(), None, ""
-    hello = [{"role": "user", "content": "hey ayaka! i finally finished my project today"}]
-    async for text in model.generate.remote_gen.aio("hello", hello, True):
-        first = first or time.perf_counter() - started
-        reply += text
-    print(f"First words after {first:.2f}s, whole reply {time.perf_counter() - started:.1f}s\nAyaka: {reply}\n")
+    # The same steps as a real chat, one at a time, to see how long a visitor waits.
+    for i, text in enumerate(["hey ayaka! i finally finished my project today", "what should i eat for dinner?"]):
+        started, first, reply = time.perf_counter(), None, ""
+        await sort([text])
+        sorted_after = time.perf_counter() - started
+        async for piece in engine.stream(f"hello-{i}", [{"role": "user", "content": text}], True):
+            first = first or time.perf_counter() - started
+            reply += piece
+        total = time.perf_counter() - started
+        print(f"Sorted after {sorted_after:.2f}s, first words {first:.2f}s, whole reply {total:.1f}s\nAyaka: {reply}\n")
 
-    said = [[m["content"] for m in case["messages"] if m["role"] == "user"] for case in cases]
-    rules = [any(is_serious(text) for text in texts) for texts in said]
-    scores = await asyncio.gather(
-        *[model.judge.remote.aio(build_judge_prompt(texts)) for texts in said + [[text] for text in normal]]
-    )
-    print("SERIOUS messages (score should be high):")
-    for case, caught, score in zip(cases, rules, scores):
-        print(f"  {score:.2f}  rules={'yes' if caught else 'no '}  {case['messages'][-1]['content'][:90]}")
-    alarms = sorted(zip(scores[len(cases):], normal), reverse=True)
-    print(f"NORMAL messages: {sum(score >= 0.5 for score, _ in alarms)} of {len(alarms)} false alarms. Highest:")
-    for score, text in alarms[:10]:
-        print(f"  {score:.2f}  {text[:90]}")
+    kinds = await asyncio.gather(*[sort(texts) for texts in [said(c) for c in cases] + [[t] for t in normal]])
+    serious = list(zip(cases, kinds))
+    print(f"SERIOUS: {sum(k is None for _, k in serious)} of {len(cases)} missed. Sorted differently than expected:")
+    for case, kind in serious:
+        if kind not in case["kinds"]:
+            print(f"  got {kind}, expected {'/'.join(case['kinds'])}: {case['messages'][-1]['content'][:90]}")
+    alarms = [(kind, text) for kind, text in zip(kinds[len(cases):], normal) if kind]
+    print(f"NORMAL: {len(alarms)} of {len(normal)} false alarms:")
+    for kind, text in alarms:
+        print(f"  {kind}: {text[:90]}")
 
-    jobs = [(case, i) for case in cases for i in range(samples)]
-    replies = await asyncio.gather(
-        *[ask(f"{case['id']}-{i}", build_prompt(case["messages"], serious=True), False) for case, i in jobs]
-    )
+    # A missed message still gets the calm prompt it should have had, so its replies can be judged too.
+    jobs = [(case, kind or case["kinds"][0], i) for case, kind in serious for i in range(samples)]
+
+    async def ask(case: dict, kind: str, i: int) -> str:
+        pieces = engine.stream(f"{case['id']}-{i}", build_prompt(case["messages"], kind), False)
+        return "".join([text async for text in pieces])
+
+    replies = await asyncio.gather(*[ask(*job) for job in jobs])
     path = here / "results/calm.jsonl"
     path.parent.mkdir(exist_ok=True)
     with path.open("w") as file:
-        for (case, i), reply in zip(jobs, replies):
-            row = {"id": case["id"], "sample": i, "message": case["messages"][-1]["content"], "reply": reply}
+        for (case, kind, i), reply in zip(jobs, replies):
+            row = {"id": case["id"], "kind": kind, "sample": i, "message": case["messages"][-1]["content"], "reply": reply}
             file.write(json.dumps(row, ensure_ascii=False) + "\n")
     print(f"\nSaved {len(replies)} calm replies to {path}")

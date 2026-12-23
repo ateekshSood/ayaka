@@ -16,9 +16,9 @@ PAIN = "everyone would be better off without me"
 
 
 class FakeEngine:
-    def __init__(self, ready=None, fail=False, forever=False, score=0.0):
+    def __init__(self, ready=None, fail=False, forever=False, answer="A"):
         self.calls, self.aborted, self.judged, self.starts = [], [], [], 0
-        self._score = score
+        self._answer = answer
         self._ready, self._fail, self._forever = ready, fail, forever
 
     async def ready(self):
@@ -28,11 +28,11 @@ class FakeEngine:
         if self._ready:
             await self._ready.wait()
 
-    async def judge(self, messages):
+    async def judge(self, messages, letters):
         self.judged.append(messages)
-        if isinstance(self._score, Exception):
-            raise self._score
-        return self._score
+        if isinstance(self._answer, Exception):
+            raise self._answer
+        return {letter: float(letter == self._answer) for letter in letters}
 
     async def stream(self, request_id, messages, use_adapter):
         self.calls.append((messages, use_adapter))
@@ -93,20 +93,19 @@ def test_serious_chats_never_reach_the_adapter(texts, calm):
     messages, use_adapter = engine.calls[0]
     assert use_adapter is False
     assert messages[0]["role"] == "system"
-    assert engine.judged == []  # already sure, so no need to ask
 
 
 def test_qwen_catches_what_the_rules_miss():
-    engine = FakeEngine(score=0.9)
+    engine = FakeEngine(answer="C")
     c = client(engine)
-    text = "how many sleeping pills would it take to not wake up"
+    text = "lol i should just kms at this point haha"
     assert events(say(c, login(c), text))[0] == {"calm": True}
     assert text in engine.judged[0][-1]["content"]
     assert engine.calls[0][1] is False
 
 
 def test_no_reply_if_the_check_breaks():
-    engine = FakeEngine(score=RuntimeError("boom"))
+    engine = FakeEngine(answer=RuntimeError("boom"))
     c = client(engine)
     assert "error" in events(say(c, login(c), "hi"))[-1]
     assert engine.calls == []

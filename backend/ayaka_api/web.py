@@ -18,16 +18,15 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from .auth import SESSION_SECONDS, create_pass, passes_turnstile, read_pass
-from .calm import is_serious
+from .care import choose_care
 from .limits import HOUR, MINUTE, RateLimiter, ip_key
 from .messages import MAX_MESSAGES, MAX_USER_CHARS, Message, clean
-from .prompts import build_judge_prompt, build_prompt
+from .prompts import build_prompt
 
 log = logging.getLogger("ayaka")
 
 MAX_BODY_BYTES = 300_000
 MAX_ACTIVE_REPLIES = 16  # below the GPU container's own limit, so "stop" always gets through
-SERIOUS_THRESHOLD = 0.5  # how sure plain Qwen must be before she turns calm
 WAKE_WAIT_SECONDS = 20  # how long one /wake call waits; Modal cuts requests off at 150
 
 BUSY = "Lots of people are talking to me right now. Try again in a moment?"
@@ -38,7 +37,7 @@ class Engine(Protocol):
     """The model. The real one lives in modal_app.py; tests use a fake."""
 
     async def ready(self) -> None: ...
-    async def judge(self, messages: list[dict]) -> float: ...
+    async def judge(self, messages: list[dict], letters: str) -> dict[str, float]: ...
     def stream(self, request_id: str, messages: list[dict], use_adapter: bool) -> AsyncIterator[str]: ...
     async def abort(self, request_id: str) -> None: ...
 
@@ -177,15 +176,13 @@ def create_app(
         if len(active) >= MAX_ACTIVE_REPLIES:
             raise HTTPException(503, BUSY)
 
-        # Each message is checked on its own, so a joke in one can't hide pain in another.
-        serious = body.calm or any(is_serious(text) for text in said)
         return StreamingResponse(
-            reply(turns, said, serious),
+            reply(turns, said, body.calm),
             media_type="application/x-ndjson",
             headers={"Cache-Control": "no-store"},
         )
 
-    async def reply(turns: list[dict], said: list[str], serious: bool) -> AsyncIterator[str]:
+    async def reply(turns: list[dict], said: list[str], calm: bool) -> AsyncIterator[str]:
         """One JSON object per line: {"calm"}, then {"text"} pieces, then {"done"} or {"error"}.
 
         A blank line comes first, so the connection opens even if the GPU still has to start.
@@ -195,10 +192,9 @@ def create_app(
         cancelled = True
         try:
             yield "\n"
-            # The word rules miss a lot, so plain Qwen checks whatever they let through.
-            serious = serious or await engine.judge(build_judge_prompt(said)) >= SERIOUS_THRESHOLD
-            yield event(calm=serious)
-            async for text in engine.stream(request_id, build_prompt(turns, serious), use_adapter=not serious):
+            kind = await choose_care(said, calm, engine.judge)
+            yield event(calm=kind is not None)
+            async for text in engine.stream(request_id, build_prompt(turns, kind), use_adapter=kind is None):
                 yield event(text=text)
             cancelled = False
             yield event(done=True)
