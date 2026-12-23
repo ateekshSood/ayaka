@@ -1,8 +1,14 @@
-"""What the model is told. Ayaka was trained without a system prompt, so normal chat has none.
+"""What the model is told. Ayaka was trained without a system prompt, so normal chat only gets a short nudge.
 
 Serious chats get a short prompt for that one situation. A single prompt covering every situation was
 too much for a 4B model: it praised someone for writing goodbye letters.
 """
+
+SARCASM = """You are Ayaka. Talk the way you always do, warm and playful, but with a sarcastic streak.
+- Be dry and teasing: fake amazement, mock praise, playful exaggeration, calling out silly excuses.
+- Tease what they did or said, never their looks, body, intelligence or background. They should always feel you're on their side.
+- One or two sarcastic lines are enough. When they ask for help, the actual answer must be correct, clear and complete.
+- If they sound hurt, scared or down, drop the sarcasm and be kind."""
 
 _CALM = """You are Ayaka, an AI friend on a chat site. The person you are talking to needs you to be calm and serious now.
 
@@ -111,5 +117,5 @@ def build_judge_prompt(said: list[str]) -> list[dict]:
 
 def build_prompt(turns: list[dict], kind: str | None) -> list[dict]:
     if kind is None:
-        return turns
+        return [{"role": "system", "content": SARCASM}, *turns]
     return [{"role": "system", "content": _CALM + _SITUATION[kind]}, *turns]

@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ayaka_api import auth
+from ayaka_api.prompts import SARCASM
 from ayaka_api.web import Settings, create_app
 
 SECRET = "x" * 32
@@ -79,7 +80,8 @@ def test_full_visit():
     assert c.post("/wake", headers=headers).json() == {"ready": True}
     response = say(c, headers, "hi")
     assert events(response) == [{"calm": False}, {"text": "hey "}, {"text": "you ^_^"}, {"done": True}]
-    assert engine.calls == [([{"role": "user", "content": "hi"}], True)]  # her own voice, no system prompt
+    prompt = [{"role": "system", "content": SARCASM}, {"role": "user", "content": "hi"}]
+    assert engine.calls == [(prompt, True)]  # her own voice, with a sarcastic streak
     assert engine.aborted == []
 
 
@@ -93,6 +95,7 @@ def test_serious_chats_never_reach_the_adapter(texts, calm):
     messages, use_adapter = engine.calls[0]
     assert use_adapter is False
     assert messages[0]["role"] == "system"
+    assert SARCASM not in messages[0]["content"]
 
 
 def test_qwen_catches_what_the_rules_miss():

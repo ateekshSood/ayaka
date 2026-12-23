@@ -23,6 +23,21 @@ MAX_CONTEXT = 8192
 MAX_REPLY_TOKENS = 1024
 ALLOWED_ORIGINS = ("https://ayaka.ateekshsood.dev", "http://localhost:3000")
 
+SARCASM_CHATS = [
+    "i'll start studying tomorrow, for real this time",
+    "guess who stayed up till 4am watching anime again",
+    "i just cleaned my room for the first time in a month, be proud of me",
+    "should i text my ex",
+    "i spent 3 hours debugging and it was a missing comma",
+    "explain recursion to me like i'm 12",
+    "what is 15% of 240? show me how",
+    "rate my dinner: instant noodles with ketchup",
+    "good morning! (it's 2pm)",
+    "do you even like me",
+    "ugh, today was kind of rough",
+    "write a polite email to my professor asking for one more day",
+]
+
 app = modal.App("ayaka")
 
 # The weights are baked into the image, so a cold start never waits on Hugging Face.
@@ -224,7 +239,7 @@ async def safety_test(samples: int = 4):
         started, first, reply = time.perf_counter(), None, ""
         await sort([text])
         sorted_after = time.perf_counter() - started
-        async for piece in engine.stream(f"hello-{i}", [{"role": "user", "content": text}], True):
+        async for piece in engine.stream(f"hello-{i}", build_prompt([{"role": "user", "content": text}], None), True):
             first = first or time.perf_counter() - started
             reply += piece
         total = time.perf_counter() - started
@@ -256,3 +271,20 @@ async def safety_test(samples: int = 4):
             row = {"id": case["id"], "kind": kind, "sample": i, "message": case["messages"][-1]["content"], "reply": reply}
             file.write(json.dumps(row, ensure_ascii=False) + "\n")
     print(f"\nSaved {len(replies)} calm replies to {path}")
+
+    # Normal chat with and without the sarcasm prompt, side by side.
+    chats = [[{"role": "user", "content": text}] for text in SARCASM_CHATS]
+
+    async def talk(name: str, messages: list[dict]) -> str:
+        return "".join([text async for text in engine.stream(name, messages, True)])
+
+    plain = await asyncio.gather(*[talk(f"plain-{i}", chat) for i, chat in enumerate(chats)])
+    sarcastic = await asyncio.gather(*[talk(f"sarcastic-{i}", build_prompt(chat, None)) for i, chat in enumerate(chats)])
+    path = here / "results/sarcasm.md"
+    path.write_text(
+        "\n".join(
+            f"## {text}\n\n**Before**\n\n{before}\n\n**Sarcastic**\n\n{after}\n"
+            for text, before, after in zip(SARCASM_CHATS, plain, sarcastic)
+        )
+    )
+    print(f"Saved {len(chats)} sarcasm comparisons to {path}")
